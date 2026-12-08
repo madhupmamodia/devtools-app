@@ -102,7 +102,7 @@ struct StatsView: View {
             Divider().padding(.vertical, 2)
             HStack {
                 Button(store.isLoading ? "Refreshing…" : "Refresh") {
-                    Task { await store.refreshCurrentTab() }
+                    Task { await store.refreshCurrentTab(force: true) }
                 }
                 .disabled(store.isLoading)
                 Button("Change key") { store.openSetup() }
@@ -113,6 +113,15 @@ struct StatsView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+        .onAppear {
+            Task { await store.refreshIfStale() }
+        }
+        .onChange(of: store.activeTab) { _ in
+            Task { await store.refreshCurrentTab() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            Task { await store.refreshIfStale() }
+        }
     }
 
     private var overviewTab: some View {
@@ -381,7 +390,7 @@ struct StatsView: View {
                     .foregroundStyle(.red)
                     .lineLimit(2)
                 Spacer()
-                Button("Retry") { Task { await store.refreshCurrentTab() } }
+                Button("Retry") { Task { await store.refreshCurrentTab(force: true) } }
                     .controlSize(.small)
                     .disabled(store.isLoading)
             }

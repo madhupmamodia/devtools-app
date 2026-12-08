@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import SwiftUI
+import AppKit
 import UserNotifications
 
 // MARK: - UI
@@ -53,6 +54,10 @@ final class UsageStore: ObservableObject {
 
     private var timer: Timer?
     private var modelsTimer: Timer?
+    private var pollingActivity: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+    private var activeRefreshCount: Int = 0
+    private var isFollowingCurrentWeek: Bool = true
     private var apiKey: String?
     private var userId: String?
     private var baseURL: URL?
@@ -114,6 +119,8 @@ final class UsageStore: ObservableObject {
     private let userPath: URL
     private let configPath: URL
     private let modelsPath: URL
+    static let pollInterval: TimeInterval = 300         // 5m
+    static let tabSwitchCooldown: TimeInterval = 60     // 1m
     static let modelsRefreshInterval: TimeInterval = 3_600  // 1h — model lists change rarely
 
     init() {
@@ -160,51 +167,100 @@ final class UsageStore: ObservableObject {
 
     private func startModelsTimer() {
         modelsTimer?.invalidate()
-        modelsTimer = Timer.scheduledTimer(withTimeInterval: Self.modelsRefreshInterval, repeats: true) { _ in
-            Task { @MainActor in
-                await self.refreshModels()
+        let t = Timer(timeInterval: Self.modelsRefreshInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshModels()
             }
+        }
+        t.tolerance = 60
+        RunLoop.main.add(t, forMode: .common)
+        modelsTimer = t
+    }
+
+    private func beginLoading() {
+        activeRefreshCount += 1
+        isLoading = true
+    }
+
+    private func endLoading() {
+        activeRefreshCount = max(0, activeRefreshCount - 1)
+        isLoading = activeRefreshCount > 0
+    }
+
+    private func syncCurrentWeekIfFollowing() {
+        guard isFollowingCurrentWeek else { return }
+        let (s, e) = Self.currentWeekRange()
+        if !Self.isoCal.isDate(rangeStart, inSameDayAs: s) || !Self.isoCal.isDate(rangeEnd, inSameDayAs: e) {
+            rangeStart = s
+            rangeEnd = e
         }
     }
 
     // Per-tab refresh. Each fetches only what its tab needs.
     func refreshOverview() async {
         guard let apiKey, let baseURL else { return }
-        isLoading = true
+        syncCurrentWeekIfFollowing()
+        lastTabRefresh[.overview] = Date()
+        beginLoading()
+        defer { endLoading() }
         async let a: Void = fetchActivity(apiKey: apiKey, baseURL: baseURL)
         async let b: Void = fetchBudget(apiKey: apiKey)
         _ = await (a, b)
-        isLoading = false
     }
 
     func refreshInsights() async {
-        guard let apiKey, let baseURL else { return }
-        isLoading = true
+        guard let apiKey else { return }
+        syncCurrentWeekIfFollowing()
+        lastTabRefresh[.insights] = Date()
+        beginLoading()
+        defer { endLoading() }
         await fetchTelemetry(apiKey: apiKey)
-        isLoading = false
     }
 
     func refreshModels() async {
         guard let apiKey, let baseURL else { return }
-        isLoading = true
+        lastTabRefresh[.models] = Date()
+        beginLoading()
+        defer { endLoading() }
         async let list: Void = fetchModels(apiKey: apiKey, baseURL: baseURL)
         async let costs: Void = fetchModelCosts(apiKey: apiKey, baseURL: baseURL)
         _ = await (list, costs)
-        isLoading = false
     }
 
-    func refreshCurrentTab() async {
+    func refreshCurrentTab(force: Bool = false) async {
+        guard !needsSetup else { return }
         // ponytail: a refresh on every tab switch hammers the gateway for data the
-        // user may not even look at. One fetch per tab per minute is plenty.
-        let now = Date()
-        if let last = lastTabRefresh[activeTab], now.timeIntervalSince(last) < 60 {            return
+        // user may not even look at. One fetch per tab per minute is plenty, while
+        // explicit actions (Refresh, Retry, date changes, timer) pass force: true.
+        if !force, let last = lastTabRefresh[activeTab],
+           Date().timeIntervalSince(last) < Self.tabSwitchCooldown {
+            return
         }
-        lastTabRefresh[activeTab] = now
         switch activeTab {
         case .overview: await refreshOverview()
         case .insights: await refreshInsights()
         case .models: await refreshModels()
         }
+    }
+
+    /// Periodic 5-minute poll. Refreshes Overview when on Overview or Models (since
+    /// Models already runs on the hourly modelsTimer), or Insights when on Insights.
+    private func refreshFromTimer() async {
+        guard !needsSetup else { return }
+        switch activeTab {
+        case .overview, .models: await refreshOverview()
+        case .insights: await refreshInsights()
+        }
+    }
+
+    /// Catches up if sleep or App Nap delayed a scheduled refresh.
+    func refreshIfStale() async {
+        guard !needsSetup else { return }
+        let threshold = activeTab == .models ? Self.modelsRefreshInterval : Self.pollInterval
+        if let last = lastTabRefresh[activeTab], Date().timeIntervalSince(last) < threshold {
+            return
+        }
+        await refreshCurrentTab(force: true)
     }
 
     /// Last refresh per tab, used to rate-limit tab switches.
@@ -226,6 +282,7 @@ final class UsageStore: ObservableObject {
             URLQueryItem(name: "healthy_only", value: "false"),
         ]
         var req = URLRequest(url: comps.url!)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         req.timeoutInterval = 15
         do {
@@ -343,14 +400,20 @@ final class UsageStore: ObservableObject {
         if ns > cwStart { return } // don't allow future
         rangeStart = ns
         rangeEnd = ne
-        startPolling()
+        isFollowingCurrentWeek = Self.isoCal.isDate(ns, inSameDayAs: cwStart)
+        lastTabRefresh[.overview] = nil
+        lastTabRefresh[.insights] = nil
+        Task { await refreshCurrentTab(force: true) }
     }
 
     func jumpToCurrentWeek() {
         let (s, e) = Self.currentWeekRange()
         rangeStart = s
         rangeEnd = e
-        startPolling()
+        isFollowingCurrentWeek = true
+        lastTabRefresh[.overview] = nil
+        lastTabRefresh[.insights] = nil
+        Task { await refreshCurrentTab(force: true) }
     }
 
     func openCustomRange() {
@@ -377,9 +440,12 @@ final class UsageStore: ObservableObject {
         }
         rangeStart = s
         rangeEnd = e
+        isFollowingCurrentWeek = false
         showCustomRange = false
         lastError = nil
-        startPolling()
+        lastTabRefresh[.overview] = nil
+        lastTabRefresh[.insights] = nil
+        Task { await refreshCurrentTab(force: true) }
     }
 
     private static func readFile(_ url: URL) -> String? {
@@ -424,7 +490,10 @@ final class UsageStore: ObservableObject {
             self.baseURL = url
             self.needsSetup = false
             self.lastError = nil
+            self.lastTabRefresh.removeAll()
             startPolling()
+            startModelsTimer()
+            Task { await self.refreshModels() }
         } catch {
             self.lastError = "Save failed: \(error.localizedDescription)"
         }
@@ -432,16 +501,33 @@ final class UsageStore: ObservableObject {
 
     func startPolling() {
         Task {
-            await refreshCurrentTab()
+            await refreshCurrentTab(force: true)
         }
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
-            Task { @MainActor in
-                // ponytail: only refresh the tab the user is looking at. The old
-                // timer fetched overview AND insights every 5 minutes regardless
-                // of which tab was open — two gateway round trips for data that
-                // was never displayed.
-                await self.refreshCurrentTab()
+        let t = Timer(timeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshFromTimer()
+            }
+        }
+        t.tolerance = 15
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+
+        if pollingActivity == nil {
+            pollingActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep],
+                reason: "Periodic LLM usage polling"
+            )
+        }
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    await self?.refreshIfStale()
+                }
             }
         }
     }
@@ -521,6 +607,7 @@ final class UsageStore: ObservableObject {
         comps.queryItems = items
 
         var req = URLRequest(url: comps.url!)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         req.timeoutInterval = 15
 
@@ -568,6 +655,7 @@ final class UsageStore: ObservableObject {
             comps.queryItems?.append(URLQueryItem(name: "user_id", value: userId))
         }
         var r = URLRequest(url: comps.url!)
+        r.cachePolicy = .reloadIgnoringLocalCacheData
         r.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         r.timeoutInterval = 15
 
@@ -662,6 +750,7 @@ final class UsageStore: ObservableObject {
             comps.queryItems = [URLQueryItem(name: "user_id", value: userId)]
         }
         var r = URLRequest(url: comps.url!)
+        r.cachePolicy = .reloadIgnoringLocalCacheData
         r.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         r.timeoutInterval = 10
         do {
