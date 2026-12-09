@@ -113,35 +113,303 @@ sync_opencode() {
   backup_file "$config_file" "opencode"
 
   if [[ ! -f "$config_file" ]]; then
-    echo '{"$schema":"https://opencode.ai/config.json","provider":{}}' > "$config_file"
+    echo '{"$schema":"https://opencode.ai/config.json","providers":{}}' > "$config_file"
   fi
 
   local tmp; tmp=$(mktemp)
 
-  if jq --arg provider "$PROVIDER_NAME" --argjson api_data "$RAW_RESPONSE" '
-    .["$schema"] = "https://opencode.ai/config.json" |
-    .provider = (.provider // {}) |
-    .provider[$provider] = (
-      .provider[$provider] // {
-        "name": "LiteLLM Multiplier",
-        "npm": "@ai-sdk/openai-compatible",
-        "options": {
-          "baseURL": "https://llm-gateway.usemultiplier.cloud"
-        }
-      }
-    ) |
-    .provider[$provider].options = (
-      .provider[$provider].options // {} |
-      .baseURL = "https://llm-gateway.usemultiplier.cloud" |
-      .apiKey = "'"$API_KEY"'"
-    ) |
-    .provider[$provider].models = (
-      $api_data.data | reduce .[] as $m ({}; .[$m.id] = { "name": $m.id })
-    )
-  ' "$config_file" > "$tmp"; then
+  if python3 - "$config_file" "$PROVIDER_NAME" "$BASE_URL" "$API_KEY" "$RAW_RESPONSE" "$tmp" <<'PY'; then
+import json, os, re, sys
+
+config_path, provider_name, base_url, api_key, raw_json, out_path = sys.argv[1:7]
+api_data = json.loads(raw_json)
+models_list = api_data.get("data") or []
+
+def strip_jsonc(text: str) -> str:
+    # Strip // and /* */ comments outside strings, then trailing commas
+    out = []
+    i = 0
+    n = len(text)
+    in_str = False
+    esc = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] not in ("\n", "\r"):
+                i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    cleaned = "".join(out)
+    # Remove trailing commas before } or ] outside strings
+    result = []
+    in_str = False
+    esc = False
+    i = 0
+    m = len(cleaned)
+    while i < m:
+        ch = cleaned[i]
+        if in_str:
+            result.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            result.append(ch)
+            i += 1
+        elif ch == ",":
+            j = i + 1
+            while j < m and cleaned[j] in (" ", "\t", "\r", "\n"):
+                j += 1
+            if j < m and cleaned[j] in ("}", "]"):
+                i += 1
+                continue
+            result.append(ch)
+            i += 1
+        else:
+            result.append(ch)
+            i += 1
+    return "".join(result)
+
+with open(config_path, "r", encoding="utf-8") as f:
+    raw_cfg = f.read()
+
+try:
+    cfg = json.loads(raw_cfg) if raw_cfg.strip() else {}
+except json.JSONDecodeError:
+    cfg = json.loads(strip_jsonc(raw_cfg))
+
+# Load OpenCode's local models.dev cache when available
+cache_home = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+md_path = os.path.join(cache_home, "opencode", "models.json")
+md_catalog = {}
+if os.path.isfile(md_path):
+    try:
+        with open(md_path, "r", encoding="utf-8") as f:
+            md_catalog = json.load(f)
+    except Exception:
+        md_catalog = {}
+
+OFFICIAL_PROVIDERS = [
+    "anthropic", "openai", "google-vertex", "google", "amazon-bedrock",
+    "xai", "deepseek", "mistral", "zai", "minimax", "moonshotai", "nvidia", "cohere",
+]
+
+# Authoritative overrides where gateway metadata is wrong/missing or model ID differs
+EXPLICIT_LIMITS = {
+    # Auto-routers (intersection of routed tiers)
+    "claude-auto-router": {"context": 1000000, "output": 128000},
+    "sonnet-auto-router": {"context": 1000000, "output": 65536},
+    "wf-sonnet-latest": {"context": 1000000, "output": 128000},
+    # Evaluation & embedding models
+    "jev-1.13.0": {"context": 65536},
+    "jev-1.14.0": {"context": 65536},
+    "jev-latest": {"context": 65536},
+    "jev-preview": {"context": 65536},
+    "amazon.titan-embed-text-v2": {"context": 8192},
+    "cohere.embed-v4": {"context": 128000},
+    # Bedrock Sonnet 4.6 caps output at 64k
+    "bedrock-claude-sonnet-4-6": {"context": 1000000, "output": 64000},
+    "bedrock/anthropic.claude-sonnet-4-6": {"context": 1000000, "output": 64000},
+    # Amazon Nova Premier
+    "bedrock-nova-premier": {"context": 1000000, "output": 10000},
+    # OpenAI 400k snapshot
+    "openai.gpt-5.4-2026-03-05": {"context": 400000, "input": 272000, "output": 128000},
+    # Gemini 4 (gateway wrongly duplicates max_input_tokens into max_output_tokens)
+    "gemini/gemini-4-argon": {"context": 1048576, "output": 65536},
+    "gemini/gemini-4-carbon": {"context": 1048576, "output": 65536},
+    "gemini/gemini-4-hydrogen": {"context": 1048576, "output": 65536},
+    "eu/gemini/gemini-4-argon": {"context": 1048576, "output": 65536},
+    "eu/gemini/gemini-4-carbon": {"context": 1048576, "output": 65536},
+    "eu/gemini/gemini-4-hydrogen": {"context": 1048576, "output": 65536},
+    # Gemini 3.8 TTS
+    "gemini/gemini-3.8-flash-tts": {"context": 32768, "input": 8192, "output": 16384},
+    "gemini/gemini-3.8-flash-lite-tts": {"context": 32768, "input": 8192, "output": 16384},
+    "eu/gemini/gemini-3.8-flash-tts": {"context": 32768, "input": 8192, "output": 16384},
+    "eu/gemini/gemini-3.8-flash-lite-tts": {"context": 32768, "input": 8192, "output": 16384},
+    # Gemma 4 (gateway duplicates context into output)
+    "google.gemma-4-26b-a4b": {"context": 262144, "output": 32768},
+    "google.gemma-4-31b": {"context": 262144, "output": 32768},
+    "google.gemma-4-e2b": {"context": 131072, "output": 8192},
+    # Models where gateway or older cache has wrong context/output
+    "moonshotai.kimi-k2-thinking": {"context": 262144, "output": 16000},
+    "moonshotai.kimi-k2.5": {"context": 262144, "output": 16384},
+    "minimax.minimax-m2.5": {"context": 196608, "output": 98304},
+    "qwen.qwen3-32b": {"context": 32768, "output": 16384},
+    "qwen.qwen3-coder-30b-a3b-instruct": {"context": 262144, "output": 131072},
+    "qwen.qwen3-next-80b-a3b-instruct": {"context": 262144, "output": 65536},
+    "qwen.qwen3-vl-235b-a22b-instruct": {"context": 131072, "output": 32768},
+    "writer.palmyra-vision-7b": {"context": 4096, "output": 4096},
+    "xai.grok-4.7": {"context": 500000, "output": 500000},
+}
+
+ALIAS_TO_MD = {
+    "deepseek.v3.1": ("amazon-bedrock", "deepseek.v3-v1:0"),
+    "qwen.qwen3-235b-a22b-2507": ("amazon-bedrock", "qwen.qwen3-235b-a22b-2507-v1:0"),
+    "qwen.qwen3-coder-480b-a35b-instruct": ("amazon-bedrock", "qwen.qwen3-coder-480b-a35b-v1:0"),
+    "moonshotai.kimi-k2-thinking": ("amazon-bedrock", "moonshot.kimi-k2-thinking"),
+}
+
+def lookup_md_limit(mid: str):
+    if mid in ALIAS_TO_MD:
+        pid, amid = ALIAS_TO_MD[mid]
+        lim = md_catalog.get(pid, {}).get("models", {}).get(amid, {}).get("limit")
+        if lim:
+            return lim
+    candidates = [mid]
+    if mid.startswith("eu/"):
+        candidates.append(mid[3:])
+    for c in list(candidates):
+        if "/" in c:
+            candidates.append(c.split("/", 1)[1])
+            candidates.append(c.split("/")[-1])
+    for c in list(candidates):
+        for prefix in ("bedrock-", "mpl/", "openai.", "anthropic."):
+            if c.startswith(prefix):
+                candidates.append(c[len(prefix):])
+    if mid.startswith("wf-claude-") and mid.endswith("-latest"):
+        tier = mid[len("wf-claude-"):-len("-latest")]
+        candidates.insert(0, f"claude-{tier}-5-5")
+
+    seen = set()
+    uniq = [c for c in candidates if c and not (c in seen or seen.add(c))]
+    for pid in OFFICIAL_PROVIDERS:
+        pmodels = md_catalog.get(pid, {}).get("models", {})
+        for c in uniq:
+            if c in pmodels and pmodels[c].get("limit"):
+                return pmodels[c]["limit"]
+            for variant in (f"us.{c}", f"eu.{c}", f"global.{c}", f"{c}-v1:0"):
+                if variant in pmodels and pmodels[variant].get("limit"):
+                    return pmodels[variant]["limit"]
+    return None
+
+def resolve_limit(m: dict) -> dict:
+    mid = m["id"]
+    if mid in EXPLICIT_LIMITS:
+        return dict(EXPLICIT_LIMITS[mid])
+
+    # Family rule for OpenAI GPT-5.4 / 5.6 / 6 (works even without local models.json)
+    bare = mid.split("/", 1)[-1]
+    for p in ("bedrock-", "openai."):
+        if bare.startswith(p):
+            bare = bare[len(p):]
+    if bare == "gpt-5.4" or bare.startswith("gpt-5.6-") or bare.startswith("gpt-6-"):
+        return {"context": 1050000, "input": 922000, "output": 128000}
+
+    md_lim = lookup_md_limit(mid)
+    if md_lim:
+        lim = {}
+        if isinstance(md_lim.get("context"), int) and md_lim["context"] > 0:
+            lim["context"] = md_lim["context"]
+        if isinstance(md_lim.get("input"), int) and md_lim["input"] > 0:
+            lim["input"] = md_lim["input"]
+        if isinstance(md_lim.get("output"), int) and md_lim["output"] > 0:
+            lim["output"] = md_lim["output"]
+        if lim:
+            return lim
+
+    gi = m.get("max_input_tokens")
+    go = m.get("max_output_tokens")
+    lim = {}
+    if isinstance(gi, int) and gi > 0:
+        lim["context"] = gi
+    if isinstance(go, int) and go > 0:
+        # Guard against LiteLLM proxy bug duplicating max_input_tokens into max_output_tokens
+        if isinstance(gi, int) and go == gi and gi >= 128000:
+            lim["output"] = 65536 if "gemini" in mid else 32768
+        else:
+            lim["output"] = go
+    return lim
+
+cfg["$schema"] = "https://opencode.ai/config.json"
+
+# Migrate v1 deprecated .provider[provider_name] -> v2 .providers[provider_name]
+v1_providers = cfg.get("provider")
+v1_entry = None
+if isinstance(v1_providers, dict) and provider_name in v1_providers:
+    v1_entry = v1_providers.pop(provider_name)
+    if not v1_providers:
+        cfg.pop("provider", None)
+
+providers = cfg.setdefault("providers", {})
+existing = providers.get(provider_name)
+if not isinstance(existing, dict):
+    existing = {}
+
+# Preserve existing model overrides/metadata from v2 or migrated v1 entry
+old_models = {}
+if isinstance(v1_entry, dict) and isinstance(v1_entry.get("models"), dict):
+    old_models.update(v1_entry["models"])
+if isinstance(existing.get("models"), dict):
+    old_models.update(existing["models"])
+
+settings = {}
+if isinstance(v1_entry, dict) and isinstance(v1_entry.get("options"), dict):
+    for k, v in v1_entry["options"].items():
+        if k not in ("baseURL", "apiKey"):
+            settings[k] = v
+if isinstance(existing.get("settings"), dict):
+    settings.update(existing["settings"])
+settings["baseURL"] = base_url
+settings["apiKey"] = api_key
+
+new_entry = {}
+for k, v in existing.items():
+    if k not in ("name", "package", "settings", "models"):
+        new_entry[k] = v
+new_entry["name"] = existing.get("name") or (v1_entry.get("name") if isinstance(v1_entry, dict) else None) or "LiteLLM Multiplier"
+new_entry["package"] = existing.get("package") or "@opencode/ai/providers/openai-compatible"
+new_entry["settings"] = settings
+
+new_models = {}
+for m in models_list:
+    mid = m.get("id")
+    if not mid:
+        continue
+    prev = old_models.get(mid)
+    m_obj = dict(prev) if isinstance(prev, dict) else {}
+    m_obj["name"] = m_obj.get("name") or mid
+    lim = resolve_limit(m)
+    if lim:
+        m_obj["limit"] = lim
+    new_models[mid] = m_obj
+
+new_entry["models"] = new_models
+providers[provider_name] = new_entry
+
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+PY
     atomic_write "$tmp" "$config_file" "opencode"
   else
-    echo "  ✗ opencode: jq transformation failed" >&2
+    echo "  ✗ opencode: config transformation failed" >&2
     rm -f "$tmp"
   fi
 }
