@@ -18,6 +18,13 @@ Developer tools and AI workspace orchestrator for macOS. Combines LLM usage tele
   - Latency (p50/p95), error rates, and cache hit metrics.
   - Model pricing catalog and 1-click agent configuration model sync (`opencode`, `pi`, `codex`, `hermes`).
 
+- **Deployments Tab & `ws track`**:
+  - Track GitHub Actions workflow deployment links (e.g., `https://github.com/<owner>/<repo>/actions/runs/<id>`).
+  - Auto-polls status every 2 minutes in background.
+  - Sends macOS native notifications with system sound on deployment completion (`success`, `failure`, `cancelled`).
+  - Live progress tracking: shows currently running ECS / deployment step, or exact step where failure occurred.
+  - Persistent tracking across app restarts (`~/.config/ws/deployments.json`).
+
 ---
 
 ## Installation
@@ -50,4 +57,10 @@ ws reindex FINX-1234
 
 # Safely prune workspace when done (checks for uncommitted code)
 ws prune FINX-1234
+
+# Track GitHub Actions deployment run
+ws track https://github.com/Multiplier-Core/customer-integration-service/actions/runs/49233712618
+
+# List tracked deployments
+ws track
 ```

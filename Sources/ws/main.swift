@@ -81,7 +81,7 @@ struct WSCli {
             print(res.message)
             exit(res.success ? 0 : 1)
             
-        case "prune", "rm":
+        case "prune":
             guard args.count >= 2 else {
                 print("Error: Workspace name required. e.g. 'ws prune FINX-1234'")
                 exit(1)
@@ -101,6 +101,9 @@ struct WSCli {
 
         case "usage":
             handleUsage(engine: engine, sync: args.contains("--sync"), days: daysArg(args))
+
+        case "track", "deploy":
+            handleTrack(args: Array(args.dropFirst()))
             
         default:
             printUsage()
@@ -123,6 +126,7 @@ struct WSCli {
           ws prune <name> [--force]        Safely remove worktrees and workspace
           ws repos [--json] [--sync]      List configured repositories, or refresh from GitHub org
           ws usage [--sync] [--days N]  Rank repos by your own PR/commit activity
+          ws track [<github-run-url>] [--remove <id>] [--clear]  Track GitHub Actions deployment
         """)
     }
     
@@ -285,5 +289,96 @@ struct WSCli {
             print("No repos cached. Run: ws repos --sync")
         }
         print("")
+    }
+
+    static func handleTrack(args: [String]) {
+        let tracker = DeploymentTrackerEngine.shared
+
+        if args.contains("--clear") {
+            var runs = tracker.loadRuns()
+            runs.removeAll(where: { $0.isCompleted })
+            tracker.saveRuns(runs)
+            print("Cleared completed deployments.")
+            return
+        }
+
+        if let removeIdx = args.firstIndex(of: "--remove"), removeIdx + 1 < args.count {
+            let target = args[removeIdx + 1]
+            var runs = tracker.loadRuns()
+            runs.removeAll(where: { $0.id == target || $0.url == target })
+            tracker.saveRuns(runs)
+            print("Removed deployment \(target).")
+            return
+        }
+
+        let nonFlags = args.filter { !$0.hasPrefix("-") }
+        if let urlStr = nonFlags.first {
+            guard let parsed = DeploymentTrackerEngine.parseGitHubRunURL(urlStr) else {
+                print("Error: Invalid GitHub Actions run URL.")
+                print("  Expected: https://github.com/owner/repo/actions/runs/<id>")
+                exit(1)
+            }
+            print("Tracking GitHub Actions deployment: \(parsed.owner)/\(parsed.repo) #\(parsed.runId)...")
+            let runId = "\(parsed.owner)/\(parsed.repo)/\(parsed.runId)"
+            var runs = tracker.loadRuns()
+            let canonicalURL = "https://github.com/\(parsed.owner)/\(parsed.repo)/actions/runs/\(parsed.runId)"
+            let entry = runs.first(where: { $0.id == runId }) ?? DeploymentRun(
+                id: runId,
+                url: canonicalURL,
+                owner: parsed.owner,
+                repo: parsed.repo,
+                runId: parsed.runId,
+                workflowName: "Checking status...",
+                displayTitle: "Workflow Run #\(parsed.runId)",
+                status: "queued"
+            )
+
+            let semaphore = DispatchSemaphore(value: 0)
+            Task {
+                let (updated, _) = await tracker.updateRunRecord(entry)
+                if let idx = runs.firstIndex(where: { $0.id == runId }) {
+                    runs[idx] = updated
+                } else {
+                    runs.insert(updated, at: 0)
+                }
+                tracker.saveRuns(runs)
+
+                print("\n  Repository: \(updated.repositoryFullName)")
+                print("  Workflow:   \(updated.workflowName)")
+                print("  Run ID:     #\(updated.runId)")
+                if let b = updated.branch { print("  Branch:     \(b)") }
+                if let sha = updated.shortSha { print("  Commit:     \(sha)") }
+                if let a = updated.actor { print("  Triggered:  \(a)") }
+                print("  Status:     \(updated.status)")
+                if let c = updated.conclusion { print("  Conclusion: \(c)") }
+                if let s = updated.failedStep { print("  Failed at:  \(s)") }
+                else if let s = updated.currentStep { print("  Current:    \(s)") }
+                print("  URL:        \(updated.url)")
+                semaphore.signal()
+            }
+            semaphore.wait()
+            return
+        }
+
+        let runs = tracker.loadRuns()
+        if runs.isEmpty {
+            print("No tracked deployments.")
+            print("Track one with: ws track <github-actions-run-url>")
+            return
+        }
+
+        print("\n=== Tracked Deployments (\(runs.count)) ===")
+        for run in runs {
+            let statusStr = run.conclusion?.uppercased() ?? run.status.uppercased()
+            let branch = run.branch.map { " (\($0))" } ?? ""
+            print("• [\(statusStr)] \(run.repo) #\(run.runId)\(branch)")
+            print("    \(run.displayTitle.isEmpty ? run.workflowName : run.displayTitle)")
+            if let step = run.failedStep {
+                print("    Failed step: \(step)")
+            } else if let step = run.currentStep {
+                print("    Current step: \(step)")
+            }
+            print("    \(run.url)\n")
+        }
     }
 }
