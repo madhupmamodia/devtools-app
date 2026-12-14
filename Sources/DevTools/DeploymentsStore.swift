@@ -49,40 +49,60 @@ public final class DeploymentsStore: ObservableObject {
         }
     }
 
-    private func sendNotification(for run: DeploymentRun) {
-        guard notificationsAuthorized else {
-            NSLog("[Deployments] Notifications not authorized; skipping alert for %@", run.id)
-            return
-        }
-
-        let content = UNMutableNotificationContent()
+    public func sendNotification(for run: DeploymentRun, forceSound: Bool = true) {
         let repo = run.repo
         let workflow = run.workflowName
         let runIdStr = "#\(run.runId)"
-        let branchStr = run.branch.map { " on \($0)" } ?? ""
+        let branchStr = run.branch.map { " (\($0))" } ?? ""
+
+        let title: String
+        let subtitle: String = "\(repo) \(runIdStr)"
+        let body: String
+        let soundName: String
 
         switch run.conclusion?.lowercased() {
         case "success":
-            content.title = "Deployment Succeeded ✅"
-            content.body = "\(repo): \(workflow) (\(runIdStr))\(branchStr) finished successfully."
-            content.sound = .default
+            title = "Deployment Succeeded ✅"
+            body = "\(workflow)\(branchStr) finished successfully."
+            soundName = "Glass"
         case "failure":
-            content.title = "Deployment Failed ❌"
+            title = "Deployment Failed ❌"
             if let step = run.failedStep, !step.isEmpty {
-                content.body = "\(repo): \(workflow) (\(runIdStr)) failed at: \(step)"
+                body = "\(workflow) failed at: \(step)"
             } else {
-                content.body = "\(repo): \(workflow) (\(runIdStr))\(branchStr) failed."
+                body = "\(workflow)\(branchStr) failed."
             }
-            content.sound = .default
+            soundName = "Basso"
         case "cancelled":
-            content.title = "Deployment Cancelled ⚠️"
-            content.body = "\(repo): \(workflow) (\(runIdStr))\(branchStr) was cancelled."
-            content.sound = .default
+            title = "Deployment Cancelled ⚠️"
+            body = "\(workflow)\(branchStr) was cancelled."
+            soundName = "Bottle"
         default:
-            content.title = "Deployment Finished"
-            content.body = "\(repo): \(workflow) (\(runIdStr)) status: \(run.conclusion ?? run.status)"
-            content.sound = .default
+            let statusText = run.conclusion?.capitalized ?? run.status.capitalized
+            title = "Deployment \(statusText)"
+            body = "\(workflow)\(branchStr) status: \(statusText)"
+            soundName = "Pop"
         }
+
+        // 1. Play immediate system sound
+        if forceSound {
+            NSSound(named: NSSound.Name(soundName))?.play()
+        }
+
+        // 2. Guaranteed native macOS banner via osascript
+        DeploymentTrackerEngine.postSystemNotification(
+            title: title,
+            subtitle: subtitle,
+            body: body,
+            soundName: soundName
+        )
+
+        // 3. Post to UNUserNotificationCenter for notification history
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.subtitle = subtitle
+        content.body = body
+        content.sound = .default
 
         let req = UNNotificationRequest(
             identifier: "deploy.\(run.id).\(Date().timeIntervalSince1970)",
@@ -91,9 +111,7 @@ public final class DeploymentsStore: ObservableObject {
         )
         UNUserNotificationCenter.current().add(req) { err in
             if let err {
-                NSLog("[Deployments] Notification error: %@", err.localizedDescription)
-            } else {
-                NSLog("[Deployments] Notification posted for %@", run.id)
+                NSLog("[Deployments] UNUserNotificationCenter notice: %@", err.localizedDescription)
             }
         }
     }
@@ -132,14 +150,14 @@ public final class DeploymentsStore: ObservableObject {
         let runIdentifier = "\(parsed.owner)/\(parsed.repo)/\(parsed.runId)"
         let canonicalURL = "https://github.com/\(parsed.owner)/\(parsed.repo)/actions/runs/\(parsed.runId)"
 
-        // If already tracked, refresh it
+        // If already tracked, refresh it and notify if finished
         if let idx = runs.firstIndex(where: { $0.id == runIdentifier }) {
-            statusMessage = "Refreshing already tracked deployment..."
+            statusMessage = "Refreshing \(parsed.repo) #\(parsed.runId)..."
             let existing = runs[idx]
-            Task {
-                await checkSingleRun(existing.id)
-            }
             inputURL = ""
+            Task {
+                await checkSingleRun(existing.id, notifyIfCompleted: true)
+            }
             return
         }
 
@@ -151,16 +169,17 @@ public final class DeploymentsStore: ObservableObject {
             runId: parsed.runId,
             workflowName: "Checking status...",
             displayTitle: "Workflow Run #\(parsed.runId)",
-            status: "queued"
+            status: "queued",
+            isNotified: false
         )
 
         runs.insert(newRun, at: 0)
         engine.saveRuns(runs)
         inputURL = ""
-        statusMessage = "Tracking deployment for \(parsed.repo)..."
+        statusMessage = "Checking deployment for \(parsed.repo)..."
 
         Task {
-            await checkSingleRun(newRun.id)
+            await checkSingleRun(newRun.id, notifyIfCompleted: true)
         }
     }
 
@@ -183,9 +202,10 @@ public final class DeploymentsStore: ObservableObject {
             let (updated, transitioned) = await engine.updateRunRecord(run)
             var finalRun = updated
 
-            if transitioned && !finalRun.isNotified {
+            if updated.isCompleted && (transitioned || !finalRun.isNotified) {
                 finalRun.isNotified = true
                 sendNotification(for: finalRun)
+                statusMessage = "Deployment \(finalRun.conclusion?.capitalized ?? finalRun.status.capitalized): \(finalRun.workflowName)"
             }
 
             if finalRun != run {
@@ -200,7 +220,7 @@ public final class DeploymentsStore: ObservableObject {
         }
     }
 
-    public func checkSingleRun(_ id: String) async {
+    public func checkSingleRun(_ id: String, notifyIfCompleted: Bool = false) async {
         guard let idx = runs.firstIndex(where: { $0.id == id }) else { return }
         isChecking = true
         defer { isChecking = false }
@@ -209,9 +229,10 @@ public final class DeploymentsStore: ObservableObject {
         let (updated, transitioned) = await engine.updateRunRecord(current)
         var finalRun = updated
 
-        if transitioned && !finalRun.isNotified {
+        if updated.isCompleted && (transitioned || notifyIfCompleted || !finalRun.isNotified) {
             finalRun.isNotified = true
             sendNotification(for: finalRun)
+            statusMessage = "Deployment \(finalRun.conclusion?.capitalized ?? finalRun.status.capitalized): \(finalRun.workflowName)"
         }
 
         if let freshIdx = runs.firstIndex(where: { $0.id == id }) {

@@ -3,6 +3,7 @@ import Combine
 import SwiftUI
 import AppKit
 import UserNotifications
+import WorkspaceCore
 
 // MARK: - UI
 
@@ -162,6 +163,7 @@ final class UsageStore: ObservableObject {
         }
 
         loadModelsCache()
+        self.lastNotifiedThreshold = UserDefaults.standard.object(forKey: "devtools.llm_budget.last_notified") as? Int
         Task { await requestNotificationPermission() }
     }
 
@@ -785,32 +787,80 @@ final class UsageStore: ObservableObject {
         }
     }
 
+    private let budgetThresholds = [25, 50, 75, 90, 95, 100]
+
     private func checkBudgetCrossings() {
-        guard notificationsAuthorized, let max = budgetMax, max > 0 else { return }
+        guard let max = budgetMax, max > 0 else { return }
         let pct = Int((budgetSpend / max) * 100)
-        for threshold in [80, 90, 100] {
-            if pct >= threshold && lastNotifiedThreshold != threshold {
-                lastNotifiedThreshold = threshold
-                sendBudgetNotification(percent: threshold)
-                break
-            }
+
+        // Reset memory once spend drops below lowest threshold (e.g. after budget reset)
+        if pct < 25 {
+            lastNotifiedThreshold = nil
+            UserDefaults.standard.removeObject(forKey: "devtools.llm_budget.last_notified")
+            return
         }
-        // Reset memory once spend drops below the lowest threshold (e.g. after budget reset).
-        if pct < 80 { lastNotifiedThreshold = nil }
+
+        // Find highest threshold reached
+        guard let highestMet = budgetThresholds.filter({ pct >= $0 }).last else { return }
+
+        let previous = lastNotifiedThreshold ?? UserDefaults.standard.integer(forKey: "devtools.llm_budget.last_notified")
+        if highestMet > previous {
+            lastNotifiedThreshold = highestMet
+            UserDefaults.standard.set(highestMet, forKey: "devtools.llm_budget.last_notified")
+            sendBudgetNotification(percent: highestMet)
+        }
     }
 
     private func sendBudgetNotification(percent: Int) {
+        let maxStr = String(format: "%.2f", budgetMax ?? 0)
+        let spendStr = String(format: "%.2f", budgetSpend)
+        let periodStr = budgetDuration ?? "7d"
+
+        let title: String
+        let soundName: String
+        if percent >= 100 {
+            title = "🚨 LiteLLM Budget Exhausted (100%)"
+            soundName = "Basso"
+        } else if percent >= 90 {
+            title = "⚠️ LiteLLM Budget Alert (\(percent)%)"
+            soundName = "Sosumi"
+        } else {
+            title = "📊 LiteLLM Usage Alert (\(percent)%)"
+            soundName = "Glass"
+        }
+
+        let subtitle = "Used $\(spendStr) of $\(maxStr) (rolling \(periodStr))"
+        let body = "You have reached \(percent)% of your LLM budget limit."
+
+        // 1. Play immediate audio
+        NSSound(named: NSSound.Name(soundName))?.play()
+
+        // 2. Guaranteed native macOS banner via osascript
+        let escape = { (s: String) -> String in
+            s.replacingOccurrences(of: "\\", with: "\\\\")
+             .replacingOccurrences(of: "\"", with: "\\\"")
+        }
+        let safeTitle = escape(title)
+        let safeSubtitle = escape(subtitle)
+        let safeBody = escape(body)
+        let appleScript = "display notification \"\(safeBody)\" with title \"\(safeTitle)\" subtitle \"\(safeSubtitle)\" sound name \"\(soundName)\""
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = ProcessRunner.run("osascript -e '\(appleScript.replacingOccurrences(of: "'", with: "'\\''"))'")
+        }
+
+        // 3. UNUserNotificationCenter for notification history
         let content = UNMutableNotificationContent()
-        content.title = "LLM Budget Alert"
-        content.body = "You've used \(percent)% of your $\(String(format: "%.2f", budgetMax ?? 0)) budget (rolling \(budgetDuration ?? "period"))."
+        content.title = title
+        content.subtitle = subtitle
+        content.body = body
         content.sound = .default
         let req = UNNotificationRequest(
-            identifier: "llm-budget.\(percent)",
+            identifier: "llm-budget.\(percent).\(Date().timeIntervalSince1970)",
             content: content,
             trigger: nil
         )
         UNUserNotificationCenter.current().add(req) { _ in }
-        NSLog("LLMUsage notified at %d%% budget", percent)
+        NSLog("[LLMUsage] Notified at %d%% budget: $%@ of $%@", percent, spendStr, maxStr)
     }
 
     var menuBarText: String {

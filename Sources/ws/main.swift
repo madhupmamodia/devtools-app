@@ -353,6 +353,9 @@ struct WSCli {
                 if let c = updated.conclusion { print("  Conclusion: \(c)") }
                 if let s = updated.failedStep { print("  Failed at:  \(s)") }
                 else if let s = updated.currentStep { print("  Current:    \(s)") }
+                if updated.isCompleted {
+                    DeploymentTrackerEngine.notifyDeployment(for: updated)
+                }
                 print("  URL:        \(updated.url)")
                 semaphore.signal()
             }

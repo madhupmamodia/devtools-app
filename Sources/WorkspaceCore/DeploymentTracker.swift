@@ -159,6 +159,63 @@ public final class DeploymentTrackerEngine: Sendable {
 
     public init() {}
 
+    // MARK: - Notifications
+
+    public static func postSystemNotification(
+        title: String,
+        subtitle: String,
+        body: String,
+        soundName: String = "Glass"
+    ) {
+        let escape = { (s: String) -> String in
+            s.replacingOccurrences(of: "\\", with: "\\\\")
+             .replacingOccurrences(of: "\"", with: "\\\"")
+        }
+        let safeTitle = escape(title)
+        let safeSubtitle = escape(subtitle)
+        let safeBody = escape(body)
+        let appleScript = "display notification \"\(safeBody)\" with title \"\(safeTitle)\" subtitle \"\(safeSubtitle)\" sound name \"\(soundName)\""
+        _ = ProcessRunner.run("osascript -e '\(appleScript.replacingOccurrences(of: "'", with: "'\\''"))'")
+    }
+
+    public static func notifyDeployment(for run: DeploymentRun) {
+        let repo = run.repo
+        let workflow = run.workflowName
+        let runIdStr = "#\(run.runId)"
+        let branchStr = run.branch.map { " (\($0))" } ?? ""
+
+        let title: String
+        let subtitle: String = "\(repo) \(runIdStr)"
+        let body: String
+        let soundName: String
+
+        switch run.conclusion?.lowercased() {
+        case "success":
+            title = "Deployment Succeeded ✅"
+            body = "\(workflow)\(branchStr) finished successfully."
+            soundName = "Glass"
+        case "failure":
+            title = "Deployment Failed ❌"
+            if let step = run.failedStep, !step.isEmpty {
+                body = "\(workflow) failed at: \(step)"
+            } else {
+                body = "\(workflow)\(branchStr) failed."
+            }
+            soundName = "Basso"
+        case "cancelled":
+            title = "Deployment Cancelled ⚠️"
+            body = "\(workflow)\(branchStr) was cancelled."
+            soundName = "Bottle"
+        default:
+            let statusText = run.conclusion?.capitalized ?? run.status.capitalized
+            title = "Deployment \(statusText)"
+            body = "\(workflow)\(branchStr) status: \(statusText)"
+            soundName = "Pop"
+        }
+
+        postSystemNotification(title: title, subtitle: subtitle, body: body, soundName: soundName)
+    }
+
     // MARK: - URL Parsing
 
     public static func parseGitHubRunURL(_ input: String) -> (owner: String, repo: String, runId: Int64)? {
