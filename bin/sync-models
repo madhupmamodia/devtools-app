@@ -614,7 +614,11 @@ should_sync() {
   [[ ",$ONLY," == *",$name,"* ]]
 }
 
-should_sync opencode && ([[ -f "$HOME/.config/opencode/opencode.json" || -f "$HOME/.config/opencode/opencode.jsonc" ]] && sync_opencode)
+should_sync opencode && {
+  if [[ -f "$HOME/.config/opencode/opencode.json" || -f "$HOME/.config/opencode/opencode.jsonc" || -d "$HOME/.config/opencode" || -d "/Applications/OpenCode.app" ]] || command -v opencode >/dev/null 2>&1; then
+    sync_opencode
+  fi
+}
 should_sync pi && [[ -d "$HOME/.pi/agent" ]] && sync_pi
 should_sync codex && [[ -f "$HOME/.codex/config.toml" ]] && sync_codex
 should_sync hermes && [[ -f "$HOME/.hermes/config.yaml" ]] && sync_hermes

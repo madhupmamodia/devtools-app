@@ -679,8 +679,34 @@ if $DO_AI; then
     fi
 
     if [[ ! -f "$HOME/.llm-usage-config" ]]; then
-      printf '%s\n' "$GATEWAY_DEFAULT_URL" > "$HOME/.llm-usage-config"
+      printf '%s\n' "$GATEWAY_DEFAULT_URL" > "$HOME/.llm-usage-config" 2>/dev/null || true
       ok "Initialized ~/.llm-usage-config -> $GATEWAY_DEFAULT_URL"
+    fi
+
+    # Ensure ~/.config/opencode/opencode.json exists with OpenCode v2 schema
+    local opencode_cfg_dir="$HOME/.config/opencode"
+    local opencode_cfg="$opencode_cfg_dir/opencode.json"
+    if [[ ! -f "$opencode_cfg" && ! -f "$opencode_cfg_dir/opencode.jsonc" ]]; then
+      mkdir -p "$opencode_cfg_dir" 2>/dev/null || true
+      cat > "$opencode_cfg" <<'EOF'
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {}
+}
+EOF
+      ok "Initialized $opencode_cfg"
+    fi
+
+    # If gateway credentials and sync-models are already available, populate models immediately
+    local sync_script=""
+    if [[ -x "$HOME/workspace/devtools-app/bin/sync-models" ]]; then
+      sync_script="$HOME/workspace/devtools-app/bin/sync-models"
+    elif [[ -x "/Applications/DevTools.app/Contents/Resources/sync-models" ]]; then
+      sync_script="/Applications/DevTools.app/Contents/Resources/sync-models"
+    fi
+    if [[ -n "$sync_script" && -f "$HOME/.llm-usage-key" ]]; then
+      log "Syncing models catalog to opencode.json..."
+      "$sync_script" --only=opencode 2>/dev/null || warn "sync-models deferred until gateway key added in DevTools"
     fi
   fi
 fi
