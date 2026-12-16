@@ -109,7 +109,7 @@ else
 fi
 
 # Refresh PATH with common locations so verification/idempotency works in fresh shells
-export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOMEBREW_PREFIX/bin:$HOMEBREW_PREFIX/sbin:$HOMEBREW_PREFIX/opt/libpq/bin:$HOMEBREW_PREFIX/opt/postgresql@14/bin:$HOME/.jenv/shims:$HOME/.jenv/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$HOMEBREW_PREFIX/bin:$HOMEBREW_PREFIX/sbin:$HOMEBREW_PREFIX/opt/libpq/bin:$HOMEBREW_PREFIX/opt/postgresql@16/bin:$HOMEBREW_PREFIX/opt/postgresql@15/bin:$HOMEBREW_PREFIX/opt/postgresql@14/bin:$HOME/.jenv/shims:$HOME/.jenv/bin:$PATH"
 
 # Load nvm if already installed (`nvm.sh` is not set -eu clean)
 export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
@@ -228,7 +228,7 @@ run_verify() {
   check_bin "gradle" "gradle" "required" "brew install gradle"
   check_bin "docker" "docker" "required" "brew install --cask docker-desktop"
   check_app "Docker Desktop" "/Applications/Docker.app" "required" "brew install --cask docker-desktop"
-  check_bin "psql" "psql" "required" "brew install postgresql@14 libpq"
+  check_bin "psql" "psql" "required" "brew install postgresql@16 libpq"
   check_bin "aws CLI" "aws" "required" "brew install awscli"
   if [[ -f "$HOME/.aws/config" ]] && grep -q "stag-codeartifact-token-profile" "$HOME/.aws/config"; then
     ok "AWS SSO profiles present in ~/.aws/config"
@@ -327,9 +327,15 @@ brew_install_formula() {
   local pkg="$1"
   if brew list --formula "$pkg" >/dev/null 2>&1; then
     ok "brew formula already installed: $pkg"
+    return 0
+  fi
+  log "Installing formula: $pkg"
+  if run_cmd brew install "$pkg"; then
+    ok "Installed formula: $pkg"
+    return 0
   else
-    log "Installing formula: $pkg"
-    run_cmd brew install "$pkg"
+    warn "Failed to install formula: $pkg (skipped, continuing with remaining tools)"
+    return 0
   fi
 }
 
@@ -342,9 +348,15 @@ brew_install_cask() {
   fi
   if brew list --cask "$cask" >/dev/null 2>&1; then
     ok "brew cask already installed: $cask"
+    return 0
+  fi
+  log "Installing cask: $cask"
+  if run_cmd brew install --cask "$cask"; then
+    ok "Installed cask: $cask"
+    return 0
   else
-    log "Installing cask: $cask"
-    run_cmd brew install --cask "$cask"
+    warn "Failed to install cask: $cask (skipped, continuing with remaining tools)"
+    return 0
   fi
 }
 
@@ -369,7 +381,7 @@ if [[ -x /opt/homebrew/bin/brew ]]; then
 elif [[ -x /usr/local/bin/brew ]]; then
   eval "$(/usr/local/bin/brew shellenv)"
 fi
-export PATH="$HOME/.local/bin:$HOME/.opencode/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/opt/libpq/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/opt/postgresql@14/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.opencode/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/opt/libpq/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/opt/postgresql@16/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/opt/postgresql@15/bin:${HOMEBREW_PREFIX:-/opt/homebrew}/opt/postgresql@14/bin:$PATH"
 export NVM_DIR="$HOME/.nvm"
 if [[ -s "${HOMEBREW_PREFIX:-/opt/homebrew}/opt/nvm/nvm.sh" ]]; then
   . "${HOMEBREW_PREFIX:-/opt/homebrew}/opt/nvm/nvm.sh"
@@ -542,9 +554,21 @@ fi
 
 if $DO_BACKEND; then
   log "Phase: Backend & Cloud (Java 11/17/21 + jenv + Docker + Postgres + AWS)"
-  for formula in jenv openjdk@11 openjdk@17 openjdk@21 gradle postgresql@14 libpq grpcurl yq; do
+  for formula in jenv openjdk@11 openjdk@17 openjdk@21 gradle grpcurl yq; do
     brew_install_formula "$formula"
   done
+
+  # Postgres & client: Prefer postgresql@16 (14 was disabled upstream by Homebrew on 2026-11-30).
+  # Keep libpq for psql client. Never fail the entire bootstrap if one formula fails.
+  if command -v psql >/dev/null 2>&1; then
+    ok "Postgres client already available ($(command -v psql))"
+  elif brew list --formula postgresql@16 >/dev/null 2>&1 || brew list --formula postgresql@14 >/dev/null 2>&1; then
+    ok "Postgres already installed via Homebrew"
+  else
+    brew_install_formula "postgresql@16"
+  fi
+  brew_install_formula "libpq"
+
   command -v kubectl >/dev/null 2>&1 && ok "kubectl already available ($(command -v kubectl))" || brew_install_formula "kubernetes-cli"
   command -v aws >/dev/null 2>&1 && ok "aws CLI already available ($(command -v aws))" || brew_install_formula "awscli"
   brew_install_cask "docker-desktop" "/Applications/Docker.app"
