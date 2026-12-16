@@ -295,10 +295,16 @@ ensure_xcode_clt() {
     echo "  [dry-run] xcode-select --install (interactive GUI prompt)"
     return 0
   fi
-  xcode-select --install || true
-  echo "Waiting for Xcode Command Line Tools installation to complete..."
+  xcode-select --install 2>/dev/null || true
+  echo "Waiting for Xcode Command Line Tools installation to complete (click 'Install' on macOS prompt)..."
+  local count=0
   until xcode-select -p >/dev/null 2>&1; do
     sleep 5
+    count=$((count + 1))
+    if [[ $count -ge 120 ]]; then
+      warn "Xcode Command Line Tools installation timed out or was dismissed"
+      return 0
+    fi
   done
   ok "Xcode Command Line Tools installed"
 }
@@ -309,7 +315,7 @@ ensure_homebrew() {
     return 0
   fi
   if [[ -x "$HOMEBREW_PREFIX/bin/brew" ]]; then
-    eval "$("$HOMEBREW_PREFIX/bin/brew" shellenv)"
+    eval "$("$HOMEBREW_PREFIX/bin/brew" shellenv)" 2>/dev/null || true
     ok "Homebrew loaded from $HOMEBREW_PREFIX/bin/brew"
     return 0
   fi
@@ -318,9 +324,12 @@ ensure_homebrew() {
     echo "  [dry-run] NONINTERACTIVE=1 /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
     return 0
   fi
-  NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-  eval "$("$HOMEBREW_PREFIX/bin/brew" shellenv)"
-  ok "Homebrew installed"
+  if NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"; then
+    eval "$("$HOMEBREW_PREFIX/bin/brew" shellenv)" 2>/dev/null || true
+    ok "Homebrew installed"
+  else
+    warn "Homebrew installation failed or was interrupted"
+  fi
 }
 
 brew_install_formula() {
@@ -372,7 +381,11 @@ ensure_zshrc_block() {
     echo "  [dry-run] append $marker block to $zshrc"
     return 0
   fi
-  touch "$zshrc"
+  touch "$zshrc" 2>/dev/null || true
+  if [[ ! -w "$zshrc" ]]; then
+    warn "Cannot write to $zshrc; skipping shell block update"
+    return 0
+  fi
   cat >> "$zshrc" <<'EOF'
 
 # >>> multiplier-dev setup >>>
@@ -412,39 +425,51 @@ install_devtools_and_ws() {
   local tmpdir
   tmpdir="$(mktemp -d)"
 
+  local app_installed=false
+  local cli_installed=false
+
   # Download and install DevTools.app (never touches ~/workspaces, ~/.cache/ws, ~/.config/ws, ~/.llm-usage-*)
-  if curl -fsSL "$RELEASE_BASE_URL/DevTools.zip" -o "$tmpdir/DevTools.zip"; then
-    ditto -xk "$tmpdir/DevTools.zip" "$tmpdir/extracted"
+  if curl -fsSL "$RELEASE_BASE_URL/DevTools.zip" -o "$tmpdir/DevTools.zip" 2>/dev/null; then
+    ditto -xk "$tmpdir/DevTools.zip" "$tmpdir/extracted" 2>/dev/null || true
     if [[ -d "$tmpdir/extracted/DevTools.app" ]]; then
       pkill -f "DevTools.app/Contents/MacOS/DevTools" 2>/dev/null || true
       sleep 1
-      mkdir -p "$(dirname "$app_target")"
-      rm -rf "$app_target"
-      mv "$tmpdir/extracted/DevTools.app" "$app_target"
-      xattr -cr "$app_target" 2>/dev/null || true
-      ok "Installed $app_target"
-    else
-      warn "DevTools.app not found inside DevTools.zip"
+      mkdir -p "$(dirname "$app_target")" 2>/dev/null || true
+      rm -rf "$app_target" 2>/dev/null || true
+      if mv "$tmpdir/extracted/DevTools.app" "$app_target" 2>/dev/null; then
+        xattr -cr "$app_target" 2>/dev/null || true
+        ok "Installed $app_target"
+        app_installed=true
+      fi
     fi
-  else
-    warn "Failed to download DevTools.zip from $RELEASE_BASE_URL"
   fi
 
   # Download and install ws CLI
-  mkdir -p "$user_bin"
+  mkdir -p "$user_bin" 2>/dev/null || true
   if [[ "$ARCH" != "arm64" ]]; then
     warn "Release binary ws-darwin-arm64.gz targets Apple Silicon (arm64); build locally on x86_64 via ./bin/bundle.sh --install"
-  elif curl -fsSL "$RELEASE_BASE_URL/ws-darwin-arm64.gz" -o "$tmpdir/ws.gz"; then
-    gunzip -c "$tmpdir/ws.gz" > "$user_bin/ws"
-    chmod +x "$user_bin/ws"
-    xattr -cr "$user_bin/ws" 2>/dev/null || true
-    ok "Installed $user_bin/ws"
-  else
-    warn "Failed to download ws-darwin-arm64.gz from $RELEASE_BASE_URL"
+  elif curl -fsSL "$RELEASE_BASE_URL/ws-darwin-arm64.gz" -o "$tmpdir/ws.gz" 2>/dev/null; then
+    if gunzip -c "$tmpdir/ws.gz" > "$user_bin/ws" 2>/dev/null; then
+      chmod +x "$user_bin/ws" 2>/dev/null || true
+      xattr -cr "$user_bin/ws" 2>/dev/null || true
+      ok "Installed $user_bin/ws"
+      cli_installed=true
+    fi
   fi
 
   rm -rf "$tmpdir"
-  mkdir -p "$HOME/workspaces"
+
+  # Fallback to local build if download was unavailable but running within repo
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  local repo_root
+  repo_root="$(cd "$script_dir/.." && pwd)"
+  if { ! $app_installed || ! $cli_installed; } && [[ -f "$repo_root/Package.swift" && -x "$repo_root/bin/bundle.sh" ]]; then
+    log "Building DevTools.app and ws CLI locally from repository..."
+    (cd "$repo_root" && ./bin/bundle.sh --install) 2>/dev/null || warn "Local build skipped"
+  fi
+
+  mkdir -p "$HOME/workspaces" 2>/dev/null || true
 }
 
 ensure_aws_sso_profiles() {
@@ -454,10 +479,15 @@ ensure_aws_sso_profiles() {
     echo "  [dry-run] Ensure staging & prod CodeArtifact SSO sections exist in $aws_cfg"
     return 0
   fi
-  mkdir -p "$aws_dir"
-  chmod 700 "$aws_dir"
-  touch "$aws_cfg"
-  chmod 600 "$aws_cfg"
+  mkdir -p "$aws_dir" 2>/dev/null || true
+  chmod 700 "$aws_dir" 2>/dev/null || true
+  touch "$aws_cfg" 2>/dev/null || true
+  chmod 600 "$aws_cfg" 2>/dev/null || true
+
+  if [[ ! -w "$aws_cfg" ]]; then
+    warn "Cannot write to $aws_cfg; skipping AWS SSO profile configuration"
+    return 0
+  fi
 
   if ! grep -Fq "[profile stag-codeartifact-token-profile]" "$aws_cfg"; then
     cat >> "$aws_cfg" <<'EOF'
@@ -538,14 +568,18 @@ if $DO_FRONTEND; then
     load_nvm || true
     if command -v nvm >/dev/null 2>&1; then
       if ! nvm ls 22 >/dev/null 2>&1; then
-        nvm install 22
+        nvm install 22 || warn "nvm install 22 failed (run: nvm install 22)"
       else
         ok "Node 22 already installed in nvm"
       fi
-      nvm use 22 >/dev/null
-      nvm alias default 22 >/dev/null || true
+      nvm use 22 >/dev/null 2>&1 || true
+      nvm alias default 22 >/dev/null 2>&1 || true
       corepack enable >/dev/null 2>&1 || true
-      ok "Node $(node -v) + Corepack ready"
+      if command -v node >/dev/null 2>&1; then
+        ok "Node $(node -v) + Corepack ready"
+      else
+        warn "Node not active after install; open new shell and run: nvm use 22"
+      fi
     else
       warn "nvm not loaded in current shell; open a new shell and run: nvm install 22 && corepack enable"
     fi
@@ -587,7 +621,7 @@ if $DO_BACKEND; then
     if [[ "$(jenv global 2>/dev/null || echo system)" == "system" ]]; then
       jenv global 21 >/dev/null 2>&1 || true
     fi
-    ok "jenv configured ($(jenv versions --bare 2>/dev/null | tr '\n' ' '))"
+    ok "jenv configured ($( (jenv versions --bare 2>/dev/null || true) | tr '\n' ' '))"
   fi
 
   ensure_aws_sso_profiles
@@ -605,11 +639,15 @@ if $DO_AI; then
     echo "  [dry-run] pipx ensurepath && pipx install code-review-graph"
     echo "  [dry-run] npm install -g codebase-memory-mcp @earendil-works/pi-coding-agent"
   else
-    pipx ensurepath >/dev/null 2>&1 || true
-    if command -v code-review-graph >/dev/null 2>&1; then
-      ok "code-review-graph already installed"
+    if command -v pipx >/dev/null 2>&1; then
+      pipx ensurepath >/dev/null 2>&1 || true
+      if command -v code-review-graph >/dev/null 2>&1; then
+        ok "code-review-graph already installed"
+      else
+        pipx install code-review-graph || warn "code-review-graph install failed"
+      fi
     else
-      pipx install code-review-graph || warn "code-review-graph install failed"
+      warn "pipx not available; skipping code-review-graph"
     fi
 
     # Ensure Node 22 npm is active for global MCP/agent installs
