@@ -252,13 +252,16 @@ public final class WorkspacesStore: ObservableObject {
             }
         }
         isRunningDoctor = true
+        statusOwner = .doctor
+        statusMessage = "Checking prerequisites..."
         Task.detached { [engine = self.engine] in
             let items = engine.checkDoctor()
+            engine.saveDoctorSnapshot(items: items)
             await MainActor.run {
                 self.doctorItems = items
                 self.isRunningDoctor = false
+                self.statusMessage = nil
             }
-            engine.saveDoctorSnapshot(items: items)
         }
     }
     
@@ -496,31 +499,102 @@ public final class WorkspacesStore: ObservableObject {
         let name = item.name
         Task.detached { [engine = self.engine] in
             let ok = engine.fixDoctor(item: item)
+            let fresh = engine.checkDoctor()
+            engine.saveDoctorSnapshot(items: fresh)
             await MainActor.run {
                 self.installingItemID = nil
-                self.doctorItems = engine.checkDoctor()
+                self.doctorItems = fresh
                 if ok {
-                    self.flash("\(name) installed.", owner: .doctor)
+                    self.flash("\(name) installed successfully.", owner: .doctor)
                 } else {
-                    self.fail("Install failed for \(name). Command: \(cmd)", owner: .doctor)
+                    self.fail("Install failed for \(name). Run in Terminal: \(cmd)", owner: .doctor)
+                }
+            }
+        }
+    }
+
+    public func update(_ item: DoctorItem) {
+        guard installingItemID == nil, let cmd = item.updateCommand ?? item.installCommand else { return }
+        installingItemID = item.id
+        statusOwner = .doctor
+        statusError = nil
+        statusMessage = "Updating \(item.name)…"
+        let name = item.name
+        Task.detached { [engine = self.engine] in
+            let ok = engine.updateDoctor(item: item)
+            let fresh = engine.checkDoctor()
+            engine.saveDoctorSnapshot(items: fresh)
+            await MainActor.run {
+                self.installingItemID = nil
+                self.doctorItems = fresh
+                if ok {
+                    self.flash("\(name) updated successfully.", owner: .doctor)
+                } else {
+                    self.fail("Update failed for \(name). Run in Terminal: \(cmd)", owner: .doctor)
                 }
             }
         }
     }
     
     public func runDoctorFixes() {
+        guard !isRunningDoctor else { return }
         isRunningDoctor = true
         statusOwner = .doctor
+        statusError = nil
         statusMessage = "Installing missing prerequisites..."
         Task.detached { [engine = self.engine] in
             let items = engine.checkDoctor()
+            var fixed = 0
+            var failed = 0
             for item in items where !item.installed {
-                _ = engine.fixDoctor(item: item)
+                if let cmd = item.installCommand, !cmd.isEmpty {
+                    await MainActor.run {
+                        self.statusMessage = "Installing \(item.name)..."
+                    }
+                    let ok = engine.fixDoctor(item: item)
+                    if ok { fixed += 1 } else { failed += 1 }
+                }
             }
+            let fresh = engine.checkDoctor()
+            engine.saveDoctorSnapshot(items: fresh)
             await MainActor.run {
-                self.doctorItems = engine.checkDoctor()
+                self.doctorItems = fresh
                 self.isRunningDoctor = false
-                self.flash("Doctor verification finished.", owner: .doctor)
+                if failed > 0 {
+                    self.statusMessage = "Fixed \(fixed) item(s); \(failed) require manual terminal step."
+                } else if fixed > 0 {
+                    self.flash("Fixed \(fixed) missing prerequisite(s).", owner: .doctor)
+                } else {
+                    self.flash("All prerequisites are up to date.", owner: .doctor)
+                }
+            }
+        }
+    }
+
+    public func updateAllInstalledTools() {
+        guard !isRunningDoctor else { return }
+        isRunningDoctor = true
+        statusOwner = .doctor
+        statusError = nil
+        statusMessage = "Updating installed tools & agents..."
+        Task.detached { [engine = self.engine] in
+            let items = engine.checkDoctor()
+            var updated = 0
+            for item in items where item.installed {
+                if let cmd = item.updateCommand, !cmd.isEmpty {
+                    await MainActor.run {
+                        self.statusMessage = "Updating \(item.name)..."
+                    }
+                    let ok = engine.updateDoctor(item: item)
+                    if ok { updated += 1 }
+                }
+            }
+            let fresh = engine.checkDoctor()
+            engine.saveDoctorSnapshot(items: fresh)
+            await MainActor.run {
+                self.doctorItems = fresh
+                self.isRunningDoctor = false
+                self.flash("Updated \(updated) tool(s).", owner: .doctor)
             }
         }
     }

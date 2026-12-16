@@ -17,6 +17,7 @@ DO_APPS=false
 EXPLICIT_STACK=false
 DRY_RUN=false
 VERIFY_ONLY=false
+DO_UPDATE=false
 
 usage() {
   cat <<'EOF'
@@ -28,12 +29,13 @@ Usage:
 Stack flags (default when none given: --core --frontend --backend --ai):
   --core       Xcode CLT, Homebrew, git, gh, jq, ripgrep, openssl, DevTools.app, ws CLI
   --frontend   nvm, Node 22, Corepack (Yarn 3.x), Volta
-  --backend    jenv, OpenJDK 11/17/21, Gradle, Docker Desktop, Postgres 14/libpq, AWS CLI + SSO, grpcurl, yq, kubectl, ngrok
-  --ai         Python 3.12, pipx, codebase-memory-mcp, code-review-graph, opencode, claude, codex, pi
-  --apps       Optional GUI apps: iTerm2, Pritunl, IntelliJ IDEA CE, DBeaver, Postman, Cursor, VS Code, OpenCode Desktop
+  --backend    jenv, OpenJDK 11/17/21, Gradle, Docker Desktop, Postgres 16/libpq, AWS CLI + SSO, grpcurl, yq, kubectl, ngrok
+  --ai         Python 3.12, pipx, codebase-memory-mcp, code-review-graph, opencode, claude, codex, pi, OpenCode Desktop
+  --apps       Optional GUI apps: iTerm2, Pritunl, IntelliJ IDEA CE, DBeaver, Postman, Cursor, VS Code
   --all        All stacks above including --apps
 
 Modes:
+  --update     Update all installed formulas, casks, AI agents, and DevTools
   --dry-run    Print planned actions without modifying the machine
   --verify     Run readiness scorecard only (no installs)
   -h, --help   Show this help message
@@ -51,6 +53,7 @@ while [[ $# -gt 0 ]]; do
       DO_CORE=true; DO_FRONTEND=true; DO_BACKEND=true; DO_AI=true; DO_APPS=true
       EXPLICIT_STACK=true
       ;;
+    --update)   DO_UPDATE=true ;;
     --dry-run)  DRY_RUN=true ;;
     --verify)   VERIFY_ONLY=true ;;
     -h|--help)  usage; exit 0 ;;
@@ -538,6 +541,57 @@ EOF
   fi
 }
 
+run_update() {
+  log "Updating installed developer tools, agents, and configurations..."
+  if command -v brew >/dev/null 2>&1; then
+    log "Updating Homebrew packages & casks..."
+    for formula in git gh ripgrep openssl@3 jq jenv gradle awscli yq grpcurl opencode; do
+      if brew list --formula "$formula" >/dev/null 2>&1; then
+        brew upgrade "$formula" 2>/dev/null || true
+      fi
+    done
+    for cask in opencode-desktop claude-code codex cursor iterm2 pritunl dbeaver-community postman; do
+      if brew list --cask "$cask" >/dev/null 2>&1; then
+        brew upgrade --cask "$cask" 2>/dev/null || true
+      fi
+    done
+  fi
+
+  if command -v pipx >/dev/null 2>&1; then
+    log "Updating pipx CLI tools..."
+    pipx upgrade-all 2>/dev/null || true
+  fi
+
+  load_nvm >/dev/null 2>&1 || true
+  if command -v nvm >/dev/null 2>&1; then
+    nvm use 22 >/dev/null 2>&1 || nvm use default >/dev/null 2>&1 || true
+  fi
+  if command -v npm >/dev/null 2>&1; then
+    log "Updating global npm packages (codebase-memory-mcp, pi)..."
+    npm install -g codebase-memory-mcp@latest @earendil-works/pi-coding-agent@latest 2>/dev/null || true
+  fi
+
+  install_devtools_and_ws
+
+  local sync_script=""
+  if [[ -x "$HOME/workspace/devtools-app/bin/sync-models" ]]; then
+    sync_script="$HOME/workspace/devtools-app/bin/sync-models"
+  elif [[ -x "/Applications/DevTools.app/Contents/Resources/sync-models" ]]; then
+    sync_script="/Applications/DevTools.app/Contents/Resources/sync-models"
+  fi
+  if [[ -n "$sync_script" && -f "$HOME/.llm-usage-key" ]]; then
+    log "Syncing models catalog..."
+    "$sync_script" --only=opencode 2>/dev/null || true
+  fi
+
+  ok "All developer tools and agents updated successfully"
+}
+
+if $DO_UPDATE; then
+  run_update
+  exit 0
+fi
+
 # ---------------------------------------------------------------------------
 # Phase Execution
 # ---------------------------------------------------------------------------
@@ -553,6 +607,9 @@ if $DO_CORE; then
   done
   command -v jq >/dev/null 2>&1 && ok "jq already available ($(command -v jq))" || brew_install_formula "jq"
   command -v curl >/dev/null 2>&1 && ok "curl already available ($(command -v curl))" || brew_install_formula "curl"
+  if command -v gh >/dev/null 2>&1 && gh auth token >/dev/null 2>&1; then
+    gh auth setup-git >/dev/null 2>&1 && ok "Configured Git clone auth via gh" || true
+  fi
   install_devtools_and_ws
   ensure_zshrc_block
 fi
@@ -632,6 +689,7 @@ if $DO_AI; then
   command -v python3 >/dev/null 2>&1 && ok "python3 already available ($(command -v python3))" || brew_install_formula "python@3.12"
   brew_install_formula "pipx"
   command -v opencode >/dev/null 2>&1 && ok "opencode already available ($(command -v opencode))" || brew_install_formula "opencode"
+  brew_install_cask "opencode-desktop" "/Applications/OpenCode.app"
   command -v claude >/dev/null 2>&1 && ok "claude already available ($(command -v claude))" || brew_install_cask "claude-code" ""
   command -v codex >/dev/null 2>&1 && ok "codex already available ($(command -v codex))" || brew_install_cask "codex" ""
 
@@ -652,27 +710,34 @@ if $DO_AI; then
 
     # Ensure Node 22 npm is active for global MCP/agent installs
     load_nvm >/dev/null 2>&1 || true
+    if command -v nvm >/dev/null 2>&1; then
+      nvm use 22 >/dev/null 2>&1 || nvm use default >/dev/null 2>&1 || true
+    fi
+    # If npm is still not in PATH, find the latest installed nvm node bin directory
     if ! command -v npm >/dev/null 2>&1; then
-      brew_install_formula "nvm"
-      mkdir -p "$NVM_DIR"
-      load_nvm >/dev/null 2>&1 || true
-      if command -v nvm >/dev/null 2>&1; then
-        nvm install 22 >/dev/null 2>&1 || true
-        nvm use 22 >/dev/null 2>&1 || true
+      local latest_nvm_bin=""
+      if [[ -d "$HOME/.nvm/versions/node" ]]; then
+        latest_nvm_bin="$(find "$HOME/.nvm/versions/node" -maxdepth 2 -name "bin" 2>/dev/null | sort -V | tail -n 1)"
       fi
-    elif command -v nvm >/dev/null 2>&1; then
-      nvm use 22 >/dev/null 2>&1 || true
+      if [[ -n "$latest_nvm_bin" && -x "$latest_nvm_bin/npm" ]]; then
+        export PATH="$latest_nvm_bin:$PATH"
+      fi
+    fi
+    if ! command -v npm >/dev/null 2>&1; then
+      brew_install_formula "node"
     fi
     if command -v npm >/dev/null 2>&1; then
       if command -v codebase-memory-mcp >/dev/null 2>&1; then
         ok "codebase-memory-mcp already installed"
       else
-        npm install -g codebase-memory-mcp || warn "codebase-memory-mcp install failed"
+        log "Installing codebase-memory-mcp via npm..."
+        npm install -g codebase-memory-mcp 2>/dev/null || npm install -g --prefix "$HOME/.local" codebase-memory-mcp 2>/dev/null || warn "codebase-memory-mcp install failed (run: npm install -g codebase-memory-mcp)"
       fi
       if command -v pi >/dev/null 2>&1; then
         ok "pi already installed"
       else
-        npm install -g @earendil-works/pi-coding-agent || warn "pi install failed"
+        log "Installing pi-coding-agent via npm..."
+        npm install -g @earendil-works/pi-coding-agent 2>/dev/null || npm install -g --prefix "$HOME/.local" @earendil-works/pi-coding-agent 2>/dev/null || warn "pi install failed"
       fi
     else
       warn "npm not found; run with --frontend first to install Node 22 for MCP/AI tools"

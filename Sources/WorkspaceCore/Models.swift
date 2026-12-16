@@ -8,16 +8,18 @@ public struct DoctorItem: Codable, Identifiable, Sendable {
     public let version: String?
     public let details: String?
     public let installCommand: String?
+    public let updateCommand: String?
     /// "tool" for hard dependencies, "agent" for optional AI agents the user picks.
     public let category: String
     
-    public init(name: String, required: Bool, installed: Bool, version: String? = nil, details: String? = nil, installCommand: String? = nil, category: String = "tool") {
+    public init(name: String, required: Bool, installed: Bool, version: String? = nil, details: String? = nil, installCommand: String? = nil, updateCommand: String? = nil, category: String = "tool") {
         self.name = name
         self.required = required
         self.installed = installed
         self.version = version
         self.details = details
         self.installCommand = installCommand
+        self.updateCommand = updateCommand
         self.category = category
     }
 }

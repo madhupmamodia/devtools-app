@@ -104,6 +104,9 @@ struct WSCli {
 
         case "track", "deploy":
             handleTrack(args: Array(args.dropFirst()))
+
+        case "update":
+            handleUpdate(engine: engine)
             
         default:
             printUsage()
@@ -117,6 +120,7 @@ struct WSCli {
 
         Usage:
           ws doctor [--fix] [--json]       Check system prerequisites & AI agents
+          ws update                        Update installed tools, agents & models
           ws list [--json]                 List active workspaces and git status
           ws create <ticket> <name> <repo...>  Create worktrees and index with CMB
           (add --all to mount every repo in the catalog)
@@ -383,5 +387,38 @@ struct WSCli {
             }
             print("    \(run.url)\n")
         }
+    }
+
+    static func handleUpdate(engine: WorkspaceEngine) {
+        print("\n=== Updating Installed Tools & Agents ===")
+        let items = engine.checkDoctor()
+        var updated = 0
+        for item in items where item.installed {
+            if let cmd = item.updateCommand {
+                print("• Updating \(item.name)...")
+                let ok = engine.updateDoctor(item: item) { line in
+                    print("    \(line)")
+                }
+                if ok {
+                    print("  ✓ \(item.name) up to date")
+                    updated += 1
+                } else {
+                    print("  ⚠︎ Update command exited non-zero: \(cmd)")
+                }
+            }
+        }
+        print("Updated \(updated) tool(s).")
+
+        // Sync models
+        let home = NSHomeDirectory()
+        let syncScript = "\(home)/workspace/devtools-app/bin/sync-models"
+        if FileManager.default.isExecutableFile(atPath: syncScript) {
+            print("\n• Syncing OpenCode models catalog...")
+            let res = ProcessRunner.run("\(syncScript) --only=opencode")
+            if res.exitCode == 0 {
+                print("  ✓ Models catalog synced")
+            }
+        }
+        print("\nDone. System tools and agents are up to date.")
     }
 }

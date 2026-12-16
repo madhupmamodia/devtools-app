@@ -221,14 +221,16 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
             guard let path else { return nil }
             let res = ProcessRunner.exec(path, args)
             guard res.exitCode == 0 else { return nil }
-            return res.stdout.components(separatedBy: "\n").last
+            let lines = res.stdout.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return lines.first
         }
         
         func firstLine(of path: String?, args: [String]) -> String? {
             guard let path else { return nil }
             let res = ProcessRunner.exec(path, args)
             guard res.exitCode == 0 else { return nil }
-            return res.stdout.components(separatedBy: "\n").first
+            let lines = res.stdout.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            return lines.first
         }
         
         var checks: [() -> DoctorItem] = []
@@ -241,7 +243,8 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
                 installed: gitPath != nil,
                 version: version(of: gitPath, args: ["--version"]),
                 details: gitPath,
-                installCommand: "brew install git"
+                installCommand: "brew install git",
+                updateCommand: "brew upgrade git"
             )
         }
         
@@ -252,23 +255,30 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
             return DoctorItem(
                 name: "gh (GitHub CLI)",
                 required: true,
-                installed: ghPath != nil,
+                installed: ghPath != nil && authed,
                 version: version(of: ghPath, args: ["--version"]),
-                details: authed ? "Authenticated" : "Not authenticated (run 'gh auth login')",
-                installCommand: "brew install gh && gh auth login"
+                details: ghPath == nil
+                    ? "Not installed"
+                    : (authed ? "Authenticated" : "Not logged in (run 'gh auth login' in Terminal)"),
+                installCommand: ghPath == nil ? "brew install gh" : "gh auth login",
+                updateCommand: "brew upgrade gh"
             )
         }
         
-        // 3. Git clone transport. HTTPS first: it is the transport we actually use,
-        // and it works without a key. SSH is only probed when HTTPS fails, which
-        // saves a network round trip on every check.
+        // 3. Git clone transport. HTTPS first: it is the transport we actually use.
         checks.append {
-            let probeRepo = self.config.repos.first?.name ?? ""
-            guard !probeRepo.isEmpty, let gitPath else {
-                return DoctorItem(name: "Git clone auth", required: true, installed: false, installCommand: "gh auth setup-git")
+            guard let gitPath else {
+                return DoctorItem(
+                    name: "Git clone auth",
+                    required: true,
+                    installed: false,
+                    details: "git is not installed",
+                    installCommand: "brew install git"
+                )
             }
+            let probeRepo = self.config.repos.first?.name ?? "customer-integration-service"
             let remote = "\(self.config.defaultOrg)/\(probeRepo)"
-            let https = ProcessRunner.exec(gitPath, ["ls-remote", "https://github.com/\(remote).git", "HEAD"], timeout: 20)
+            let https = ProcessRunner.exec(gitPath, ["ls-remote", "https://github.com/\(remote).git", "HEAD"], timeout: 10)
             if https.exitCode == 0 {
                 return DoctorItem(
                     name: "Git clone auth",
@@ -278,19 +288,27 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
                 )
             }
             // HTTPS failed — check whether SSH can pick up the slack.
-            // core.sshCommand instead of GIT_SSH_COMMAND: setting a per-spawn
-            // environment is not thread-safe (see ProcessRunner).
             let ssh = ProcessRunner.exec(
                 gitPath,
                 ["-c", "core.sshCommand=ssh -o BatchMode=yes", "ls-remote", "git@github.com:\(remote).git", "HEAD"],
-                timeout: 20
+                timeout: 10
             )
+            if ssh.exitCode == 0 {
+                return DoctorItem(
+                    name: "Git clone auth",
+                    required: true,
+                    installed: true,
+                    details: "SSH key works"
+                )
+            }
+
+            let hasGhToken = ghPath.map { ProcessRunner.exec($0, ["auth", "token"]).exitCode == 0 } ?? false
             return DoctorItem(
                 name: "Git clone auth",
                 required: true,
-                installed: ssh.exitCode == 0,
-                details: ssh.exitCode == 0 ? "SSH key works" : "No working transport",
-                installCommand: ssh.exitCode == 0 ? nil : "gh auth setup-git"
+                installed: false,
+                details: hasGhToken ? "gh is logged in — run 'gh auth setup-git'" : "Run 'gh auth login && gh auth setup-git' in Terminal",
+                installCommand: "gh auth setup-git"
             )
         }
         
@@ -302,7 +320,8 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
                 installed: nodePath != nil,
                 version: version(of: nodePath, args: ["-v"]),
                 details: nodePath,
-                installCommand: "brew install node"
+                installCommand: "brew install node",
+                updateCommand: "brew upgrade node"
             )
         }
         
@@ -314,19 +333,22 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
                 installed: pythonPath != nil,
                 version: version(of: pythonPath, args: ["--version"]),
                 details: pythonPath,
-                installCommand: "brew install python3"
+                installCommand: "brew install python3",
+                updateCommand: "brew upgrade python3"
             )
         }
         
         // 6. codebase-memory-mcp
         checks.append {
-            DoctorItem(
+            let installed = cbmPath != nil
+            return DoctorItem(
                 name: "codebase-memory-mcp",
                 required: true,
-                installed: cbmPath != nil,
+                installed: installed,
                 version: version(of: cbmPath, args: ["--version"]),
-                details: cbmPath != nil ? "Ready for AST indexing" : "Required for AI agent cross-repo graph",
-                installCommand: "npm install -g codebase-memory-mcp"
+                details: installed ? "Ready for AST indexing" : "Required for multi-repo code graph",
+                installCommand: "npm install -g codebase-memory-mcp",
+                updateCommand: "npm install -g codebase-memory-mcp@latest"
             )
         }
         
@@ -338,62 +360,97 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
                 required: false,
                 installed: hasITerm,
                 details: hasITerm ? "Preferred terminal for 'Open in'" : "Not installed — falling back to Terminal.app",
-                installCommand: "brew install --cask iterm2"
+                installCommand: "brew install --cask iterm2",
+                updateCommand: "brew upgrade --cask iterm2"
             )
         }
         
-        // 8. Our own CLI. Self-check that the bundle's ws binary is still linked on PATH;
-        // reinstalling or cleaning PATH breaks it silently.
+        // 8. Our own CLI. Self-check that the bundle's ws binary is still linked on PATH.
         checks.append {
-            DoctorItem(
+            let installed = wsPath != nil
+            return DoctorItem(
                 name: "ws CLI",
                 required: true,
-                installed: wsPath != nil,
+                installed: installed,
                 version: firstLine(of: wsPath, args: ["--help"]),
-                details: wsPath != nil
+                details: installed
                     ? "Workspace orchestrator available in Terminal"
                     : (self.bundledWSPath.map { "Bundled at \($0)" } ?? "Not linked on PATH"),
                 installCommand: self.bundledWSPath.map { src in
+                    "mkdir -p \"$HOME/.local/bin\" && cp \"\(src)\" \"$HOME/.local/bin/ws\" && chmod +x \"$HOME/.local/bin/ws\""
+                },
+                updateCommand: self.bundledWSPath.map { src in
                     "mkdir -p \"$HOME/.local/bin\" && cp \"\(src)\" \"$HOME/.local/bin/ws\" && chmod +x \"$HOME/.local/bin/ws\""
                 }
             )
         }
         
         // 9. Coding agents (optional — user installs only what they want).
-        // ponytail: macOS filesystem is case-insensitive, so /Applications/OpenCode.app
-        // and /Applications/opencode.app are the same app. Only check one.
-        let agentChecks: [(String, String?, [String], String?, String)] = [
-            ("OpenCode", opencodePath, ["--version"], "npm install -g opencode-ai", "CLI agent (TUI)"),
-            ("OpenCode Desktop", nil, [], "brew install --cask opencode", "Desktop app"),
-            ("Claude Code", claudePath, ["--version"], "npm install -g @anthropic-ai/claude-code", "CLI agent"),
-            ("Codex", codexPath, ["--version"], "npm install -g @openai/codex", "CLI agent")
-        ]
-        for (name, path, args, installCmd, note) in agentChecks {
-            checks.append {
-                // Desktop apps are a filesystem check, not a process spawn.
-                if name == "OpenCode Desktop" {
-                    let hasApp = FileManager.default.fileExists(atPath: "/Applications/OpenCode.app")
-                    return DoctorItem(
-                        name: name, required: false, installed: hasApp,
-                        details: hasApp ? note : "Not installed", installCommand: installCmd, category: "agent"
-                    )
-                }
-                let ver = version(of: path, args: args)
-                return DoctorItem(
-                    name: name, required: false, installed: path != nil,
-                    version: ver, details: note, installCommand: installCmd, category: "agent"
-                )
-            }
+        checks.append {
+            let hasApp = FileManager.default.fileExists(atPath: "/Applications/OpenCode.app")
+            return DoctorItem(
+                name: "OpenCode Desktop",
+                required: false,
+                installed: hasApp,
+                details: hasApp ? "Desktop app (/Applications/OpenCode.app)" : "Not installed",
+                installCommand: "brew install --cask opencode-desktop",
+                updateCommand: "brew upgrade --cask opencode-desktop",
+                category: "agent"
+            )
         }
-        // Cursor is a desktop app too.
+        
+        checks.append {
+            let installed = opencodePath != nil
+            return DoctorItem(
+                name: "OpenCode",
+                required: false,
+                installed: installed,
+                version: version(of: opencodePath, args: ["--version"]),
+                details: installed ? "CLI agent (TUI)" : "Terminal agent",
+                installCommand: "brew install opencode || curl -fsSL https://opencode.ai/install | bash",
+                updateCommand: "brew upgrade opencode || curl -fsSL https://opencode.ai/install | bash",
+                category: "agent"
+            )
+        }
+        
+        checks.append {
+            let installed = claudePath != nil
+            return DoctorItem(
+                name: "Claude Code",
+                required: false,
+                installed: installed,
+                version: version(of: claudePath, args: ["--version"]),
+                details: installed ? "Anthropic CLI agent" : "Terminal agent",
+                installCommand: "brew install --cask claude-code || npm install -g @anthropic-ai/claude-code",
+                updateCommand: "brew upgrade --cask claude-code || npm install -g @anthropic-ai/claude-code@latest",
+                category: "agent"
+            )
+        }
+        
+        checks.append {
+            let installed = codexPath != nil
+            return DoctorItem(
+                name: "Codex",
+                required: false,
+                installed: installed,
+                version: version(of: codexPath, args: ["--version"]),
+                details: installed ? "OpenAI coding agent" : "Terminal agent",
+                installCommand: "brew install --cask codex || npm install -g @openai/codex",
+                updateCommand: "brew upgrade --cask codex || npm install -g @openai/codex@latest",
+                category: "agent"
+            )
+        }
+
+        // Cursor desktop app
         checks.append {
             let hasCursor = FileManager.default.fileExists(atPath: "/Applications/Cursor.app")
             return DoctorItem(
                 name: "Cursor",
                 required: false,
                 installed: hasCursor,
-                details: hasCursor ? "Desktop editor" : "Not installed",
+                details: hasCursor ? "Desktop editor (/Applications/Cursor.app)" : "Not installed",
                 installCommand: "brew install --cask cursor",
+                updateCommand: "brew upgrade --cask cursor",
                 category: "agent"
             )
         }
@@ -426,12 +483,32 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
     public func fixDoctor(item: DoctorItem, onOutput: ((String) -> Void)? = nil) -> Bool {
         guard let installCmd = item.installCommand else { return false }
         onOutput?("Running: \(installCmd)...")
-        let res = ProcessRunner.run(installCmd)
+        // Disallow headless execution of interactive terminal auth
+        if installCmd.contains("gh auth login") && !installCmd.contains("brew install") {
+            onOutput?("Interactive login requires terminal: run 'gh auth login' in Terminal")
+            return false
+        }
+        let res = ProcessRunner.run(installCmd, timeout: 300)
         if res.exitCode == 0 {
             onOutput?("Successfully installed \(item.name)")
             return true
         } else {
-            onOutput?("Failed to install \(item.name): \(res.stderr)")
+            let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            onOutput?("Failed to install \(item.name): \(err.isEmpty ? res.stdout : err)")
+            return false
+        }
+    }
+
+    public func updateDoctor(item: DoctorItem, onOutput: ((String) -> Void)? = nil) -> Bool {
+        guard let cmd = item.updateCommand ?? item.installCommand else { return false }
+        onOutput?("Updating \(item.name): \(cmd)...")
+        let res = ProcessRunner.run(cmd, timeout: 300)
+        if res.exitCode == 0 {
+            onOutput?("Successfully updated \(item.name)")
+            return true
+        } else {
+            let err = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            onOutput?("Failed to update \(item.name): \(err.isEmpty ? res.stdout : err)")
             return false
         }
     }

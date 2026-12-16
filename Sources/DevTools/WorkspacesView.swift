@@ -773,8 +773,8 @@ struct WorkspacesRootView: View {
     // MARK: - Doctor View
     private var doctorView: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("System Readiness Doctor")
+            HStack(spacing: 6) {
+                Text("Doctor")
                     .font(.headline)
                 Spacer()
                 Button(store.isRunningDoctor ? "Checking…" : "Re-check") {
@@ -782,8 +782,14 @@ struct WorkspacesRootView: View {
                 }
                 .controlSize(.small)
                 .disabled(store.isRunningDoctor)
-                Button("Fix all missing") {
+                Button("Fix missing") {
                     store.runDoctorFixes()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(store.isRunningDoctor)
+                Button("Update all") {
+                    store.updateAllInstalledTools()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -841,13 +847,34 @@ struct WorkspacesRootView: View {
                     
                     Spacer(minLength: 4)
                     
-                    if !item.installed, let cmd = item.installCommand {
+                    if !item.installed, let _ = item.installCommand {
                         Button("Install") {
                             store.install(item)
                         }
                         .controlSize(.mini)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(store.installingItemID == item.id)
+                    } else if item.installed, let _ = item.updateCommand {
+                        Button("Update") {
+                            store.update(item)
+                        }
+                        .controlSize(.mini)
                         .buttonStyle(.bordered)
                         .disabled(store.installingItemID == item.id)
+                    }
+
+                    if let cmd = item.installCommand {
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(cmd, forType: .string)
+                            store.flash("Copied: \(cmd)", owner: .doctor)
+                        } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 10))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Copy command: \(cmd)")
                     }
                 }
                 .padding(.vertical, 2)
