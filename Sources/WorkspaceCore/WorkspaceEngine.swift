@@ -321,7 +321,7 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
                 version: version(of: nodePath, args: ["-v"]),
                 details: nodePath,
                 installCommand: "brew install node",
-                updateCommand: "brew upgrade node"
+                updateCommand: "brew upgrade node 2>/dev/null || true"
             )
         }
         
@@ -333,8 +333,8 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
                 installed: pythonPath != nil,
                 version: version(of: pythonPath, args: ["--version"]),
                 details: pythonPath,
-                installCommand: "brew install python3",
-                updateCommand: "brew upgrade python3"
+                installCommand: "brew install python@3.12",
+                updateCommand: "brew upgrade python@3.12 2>/dev/null || brew upgrade python3 2>/dev/null || true"
             )
         }
         
@@ -450,7 +450,7 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
                 installed: hasCursor,
                 details: hasCursor ? "Desktop editor (/Applications/Cursor.app)" : "Not installed",
                 installCommand: "brew install --cask cursor",
-                updateCommand: "brew upgrade --cask cursor",
+                updateCommand: "brew upgrade --cask cursor 2>/dev/null || true",
                 category: "agent"
             )
         }
