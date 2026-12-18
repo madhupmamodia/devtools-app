@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  macos-tests:
+    name: macOS Build & E2E Tests
+    runs-on: macos-14
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_15.4.app || true
+
+      - name: Build Swift Packages
+        run: swift build -c release
+
+      - name: Run Sandbox Tests
+        run: ./test/test-sandbox.sh
+
+      - name: Run E2E Mock Installation Tests
+        run: ./test/test-e2e.sh
+
+  linux-docker-tests:
+    name: Linux Docker Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Run Containerized Linux Test Suite
+        run: ./test/test-docker.sh

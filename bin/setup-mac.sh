@@ -243,10 +243,12 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 ARCH="$(uname -m)"
-if [[ "$ARCH" == "arm64" ]]; then
-  HOMEBREW_PREFIX="/opt/homebrew"
-else
-  HOMEBREW_PREFIX="/usr/local"
+if [[ -z "${HOMEBREW_PREFIX:-}" ]]; then
+  if [[ "$ARCH" == "arm64" ]]; then
+    HOMEBREW_PREFIX="/opt/homebrew"
+  else
+    HOMEBREW_PREFIX="/usr/local"
+  fi
 fi
 
 # Refresh PATH with common locations so verification/idempotency works in fresh shells
@@ -893,8 +895,8 @@ if $DO_AI; then
     fi
 
     # Ensure ~/.config/opencode/opencode.json exists with OpenCode v2 schema
-    local opencode_cfg_dir="$HOME/.config/opencode"
-    local opencode_cfg="$opencode_cfg_dir/opencode.json"
+    opencode_cfg_dir="$HOME/.config/opencode"
+    opencode_cfg="$opencode_cfg_dir/opencode.json"
     if [[ ! -f "$opencode_cfg" && ! -f "$opencode_cfg_dir/opencode.jsonc" ]]; then
       mkdir -p "$opencode_cfg_dir" 2>/dev/null || true
       cat > "$opencode_cfg" <<'EOF'
@@ -907,7 +909,7 @@ EOF
     fi
 
     # If gateway credentials and sync-models are already available, populate models immediately
-    local sync_script=""
+    sync_script=""
     if [[ -x "$HOME/workspace/devtools-app/bin/sync-models" ]]; then
       sync_script="$HOME/workspace/devtools-app/bin/sync-models"
     elif [[ -x "/Applications/DevTools.app/Contents/Resources/sync-models" ]]; then

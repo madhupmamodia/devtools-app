@@ -9,7 +9,11 @@ echo "=== Running DevTools Test Suite ==="
 # 1. Native macOS Sandbox Tests
 "$REPO_ROOT/test/test-sandbox.sh"
 
-# 2. Optional Docker Container Tests
+# 2. Automated End-to-End Execution Tests
+echo ""
+"$REPO_ROOT/test/test-e2e.sh"
+
+# 3. Optional Docker Container Tests
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   echo ""
   echo "=== Running Docker Container Test ==="
