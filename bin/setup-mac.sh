@@ -18,6 +18,11 @@ EXPLICIT_STACK=false
 DRY_RUN=false
 VERIFY_ONLY=false
 DO_UPDATE=false
+DO_INTERACTIVE=false
+NON_INTERACTIVE=false
+DO_OPENCODE_DESKTOP=true
+DO_CLAUDE=true
+DO_CODEX=true
 
 usage() {
   cat <<'EOF'
@@ -26,7 +31,11 @@ Multiplier macOS Dev-Machine Bootstrap & Readiness
 Usage:
   setup-mac.sh [options]
 
-Stack flags (default when none given: --core --frontend --backend --ai):
+Interactive Onboarding:
+  -i, --interactive    Interactive step-by-step setup (choose stacks & tools)
+  -y, --non-interactive Run non-interactively with defaults (skip prompts)
+
+Stack flags (default when none given: interactive prompt, or all standard stacks):
   --core       Xcode CLT, Homebrew, git, gh, jq, ripgrep, openssl, DevTools.app, ws CLI
   --frontend   nvm, Node 22, Corepack (Yarn 3.x), Volta
   --backend    jenv, OpenJDK 11/17/21, Gradle, Docker Desktop, Postgres 16/libpq, AWS CLI + SSO, grpcurl, yq, kubectl, ngrok
@@ -53,6 +62,8 @@ while [[ $# -gt 0 ]]; do
       DO_CORE=true; DO_FRONTEND=true; DO_BACKEND=true; DO_AI=true; DO_APPS=true
       EXPLICIT_STACK=true
       ;;
+    -i|--interactive)     DO_INTERACTIVE=true ;;
+    -y|--non-interactive) NON_INTERACTIVE=true ;;
     --update)   DO_UPDATE=true ;;
     --dry-run)  DRY_RUN=true ;;
     --verify)   VERIFY_ONLY=true ;;
@@ -65,13 +76,6 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-
-if ! $EXPLICIT_STACK; then
-  DO_CORE=true
-  DO_FRONTEND=true
-  DO_BACKEND=true
-  DO_AI=true
-fi
 
 # Colors only when stdout is a terminal
 if [[ -t 1 ]]; then
@@ -89,6 +93,140 @@ log()  { printf '%s==>%s %s\n' "$C_BLUE" "$C_RESET" "$*"; }
 ok()   { printf '  %s[OK]%s   %s\n' "$C_GREEN" "$C_RESET" "$*"; }
 warn() { printf '  %s[WARN]%s %s\n' "$C_YELLOW" "$C_RESET" "$*"; }
 fail() { printf '  %s[FAIL]%s %s\n' "$C_RED" "$C_RESET" "$*"; }
+
+ask_yes_no() {
+  local prompt="$1"
+  local default="${2:-Y}"
+  local answer=""
+
+  if [[ "$default" == "Y" ]]; then
+    printf '%s%s [Y/n]: %s' "$C_BOLD" "$prompt" "$C_RESET"
+  else
+    printf '%s%s [y/N]: %s' "$C_BOLD" "$prompt" "$C_RESET"
+  fi
+
+  if [[ -c /dev/tty ]]; then
+    read -r answer </dev/tty || answer="$default"
+  else
+    read -r answer || answer="$default"
+  fi
+
+  answer="$(echo "$answer" | tr '[:upper:]' '[:lower:]' | xargs 2>/dev/null || echo "$answer")"
+  if [[ -z "$answer" ]]; then
+    answer="$(echo "$default" | tr '[:upper:]' '[:lower:]')"
+  fi
+
+  if [[ "$answer" == "y" || "$answer" == "yes" ]]; then
+    return 0
+  else
+    return 1
+  fi
+}
+
+interactive_onboarding() {
+  echo ""
+  printf '%s╔══════════════════════════════════════════════════════════════╗%s\n' "$C_BLUE" "$C_RESET"
+  printf '%s║     Multiplier Mac Setup — Interactive Onboarding Wizard     ║%s\n' "$C_BLUE" "$C_RESET"
+  printf '%s╚══════════════════════════════════════════════════════════════╝%s\n' "$C_BLUE" "$C_RESET"
+  echo "Customize your developer machine installation step-by-step."
+  echo ""
+
+  # Step 1: Core
+  printf '%sStep 1 of 5: Core Developer Tools%s\n' "$C_BOLD" "$C_RESET"
+  echo "  Includes: Xcode CLT, Homebrew, git, gh CLI, ripgrep, DevTools.app, ws CLI"
+  if ask_yes_no "Install Core Developer Tools & DevTools.app?" "Y"; then
+    DO_CORE=true
+  else
+    DO_CORE=false
+  fi
+  echo ""
+
+  # Step 2: Frontend
+  printf '%sStep 2 of 5: Frontend Toolchain%s\n' "$C_BOLD" "$C_RESET"
+  echo "  Includes: nvm, Node 22 LTS, Corepack (Yarn), Volta"
+  if ask_yes_no "Install Frontend Toolchain (Node 22, Yarn, Volta)?" "Y"; then
+    DO_FRONTEND=true
+  else
+    DO_FRONTEND=false
+  fi
+  echo ""
+
+  # Step 3: Backend & Cloud
+  printf '%sStep 3 of 5: Backend & Cloud Toolchain%s\n' "$C_BOLD" "$C_RESET"
+  echo "  Includes: OpenJDK (11/17/21), jenv, Gradle, Docker Desktop, Postgres 16 client, AWS CLI + Multiplier SSO"
+  if ask_yes_no "Install Backend & Cloud Toolchain (Java, Docker, AWS CLI, Postgres)?" "Y"; then
+    DO_BACKEND=true
+  else
+    DO_BACKEND=false
+  fi
+  echo ""
+
+  # Step 4: AI Coding Agents
+  printf '%sStep 4 of 5: AI Coding Agents & Codebase Intelligence%s\n' "$C_BOLD" "$C_RESET"
+  echo "  Includes: OpenCode Desktop, OpenCode CLI, Claude Code, Codex, codebase-memory-mcp graph"
+  if ask_yes_no "Install AI Coding Agents & CMB Graph?" "Y"; then
+    DO_AI=true
+    if ask_yes_no "  -> Include OpenCode Desktop (/Applications/OpenCode.app)?" "Y"; then
+      DO_OPENCODE_DESKTOP=true
+    else
+      DO_OPENCODE_DESKTOP=false
+    fi
+    if ask_yes_no "  -> Include Claude Code agent CLI?" "Y"; then
+      DO_CLAUDE=true
+    else
+      DO_CLAUDE=false
+    fi
+    if ask_yes_no "  -> Include OpenAI Codex agent CLI?" "Y"; then
+      DO_CODEX=true
+    else
+      DO_CODEX=false
+    fi
+  else
+    DO_AI=false
+  fi
+  echo ""
+
+  # Step 5: Optional GUI Apps
+  printf '%sStep 5 of 5: Optional Developer GUI Apps%s\n' "$C_BOLD" "$C_RESET"
+  echo "  Includes: iTerm2, Pritunl VPN, DBeaver, Postman, Cursor, VS Code"
+  if ask_yes_no "Install optional GUI developer apps?" "N"; then
+    DO_APPS=true
+  else
+    DO_APPS=false
+  fi
+  echo ""
+
+  # Summary
+  printf '%sInstallation Summary:%s\n' "$C_BOLD" "$C_RESET"
+  $DO_CORE     && echo "  • Core Tools & DevTools.app : YES" || echo "  • Core Tools & DevTools.app : NO"
+  $DO_FRONTEND && echo "  • Frontend (Node 22 / Yarn) : YES" || echo "  • Frontend (Node 22 / Yarn) : NO"
+  $DO_BACKEND  && echo "  • Backend (Java/Docker/AWS) : YES" || echo "  • Backend (Java/Docker/AWS) : NO"
+  $DO_AI       && echo "  • AI Agents & CMB Graph     : YES" || echo "  • AI Agents & CMB Graph     : NO"
+  $DO_APPS     && echo "  • Optional GUI Apps         : YES" || echo "  • Optional GUI Apps         : NO"
+  echo ""
+
+  if ! ask_yes_no "Proceed with installation?" "Y"; then
+    echo "Setup cancelled by user."
+    exit 0
+  fi
+  echo ""
+}
+
+if ! $EXPLICIT_STACK && ! $DRY_RUN && ! $VERIFY_ONLY && ! $DO_UPDATE; then
+  if $DO_INTERACTIVE || { ! $NON_INTERACTIVE && [[ -t 0 || -c /dev/tty ]]; }; then
+    interactive_onboarding
+  else
+    DO_CORE=true
+    DO_FRONTEND=true
+    DO_BACKEND=true
+    DO_AI=true
+  fi
+elif ! $EXPLICIT_STACK; then
+  DO_CORE=true
+  DO_FRONTEND=true
+  DO_BACKEND=true
+  DO_AI=true
+fi
 
 run_cmd() {
   if $DRY_RUN; then
@@ -689,9 +827,15 @@ if $DO_AI; then
   command -v python3 >/dev/null 2>&1 && ok "python3 already available ($(command -v python3))" || brew_install_formula "python@3.12"
   brew_install_formula "pipx"
   command -v opencode >/dev/null 2>&1 && ok "opencode already available ($(command -v opencode))" || brew_install_formula "opencode"
-  brew_install_cask "opencode-desktop" "/Applications/OpenCode.app"
-  command -v claude >/dev/null 2>&1 && ok "claude already available ($(command -v claude))" || brew_install_cask "claude-code" ""
-  command -v codex >/dev/null 2>&1 && ok "codex already available ($(command -v codex))" || brew_install_cask "codex" ""
+  if $DO_OPENCODE_DESKTOP; then
+    brew_install_cask "opencode-desktop" "/Applications/OpenCode.app"
+  fi
+  if $DO_CLAUDE; then
+    command -v claude >/dev/null 2>&1 && ok "claude already available ($(command -v claude))" || brew_install_cask "claude-code" ""
+  fi
+  if $DO_CODEX; then
+    command -v codex >/dev/null 2>&1 && ok "codex already available ($(command -v codex))" || brew_install_cask "codex" ""
+  fi
 
   if $DRY_RUN; then
     echo "  [dry-run] pipx ensurepath && pipx install code-review-graph"

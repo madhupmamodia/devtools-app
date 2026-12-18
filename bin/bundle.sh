@@ -57,6 +57,10 @@ if [[ -f "bin/sync-models" ]]; then
   cp "bin/sync-models" "$APP_DIR/Contents/Resources/sync-models"
   chmod +x "$APP_DIR/Contents/Resources/sync-models"
 fi
+if [[ -f "bin/setup-mac.sh" ]]; then
+  cp "bin/setup-mac.sh" "$APP_DIR/Contents/Resources/setup-mac.sh"
+  chmod +x "$APP_DIR/Contents/Resources/setup-mac.sh"
+fi
 chmod +x "$APP_DIR/Contents/MacOS/DevTools"
 chmod +x "$APP_DIR/Contents/Resources/ws"
 

@@ -107,6 +107,9 @@ struct WSCli {
 
         case "update":
             handleUpdate(engine: engine)
+
+        case "setup":
+            handleSetup()
             
         default:
             printUsage()
@@ -119,6 +122,7 @@ struct WSCli {
         ws - AI Agent Workspace Orchestrator & Multi-Repo Manager
 
         Usage:
+          ws setup                         Interactive step-by-step developer setup
           ws doctor [--fix] [--json]       Check system prerequisites & AI agents
           ws update                        Update installed tools, agents & models
           ws list [--json]                 List active workspaces and git status
@@ -420,5 +424,32 @@ struct WSCli {
             }
         }
         print("\nDone. System tools and agents are up to date.")
+    }
+
+    static func handleSetup() {
+        let home = NSHomeDirectory()
+        let candidates = [
+            "\(home)/workspace/devtools-app/bin/setup-mac.sh",
+            "/Applications/DevTools.app/Contents/Resources/setup-mac.sh"
+        ]
+        var scriptPath: String?
+        for c in candidates {
+            if FileManager.default.isExecutableFile(atPath: c) {
+                scriptPath = c
+                break
+            }
+        }
+        guard let path = scriptPath else {
+            print("Error: setup-mac.sh not found.")
+            print("Run from devtools-app repository or download via:")
+            print("  /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/madhupmamodia/devtools-app/main/bin/setup-mac.sh)\"")
+            exit(1)
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [path, "--interactive"]
+        try? process.run()
+        process.waitUntilExit()
+        exit(process.terminationStatus)
     }
 }

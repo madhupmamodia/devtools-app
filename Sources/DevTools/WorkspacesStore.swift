@@ -12,6 +12,8 @@ public final class WorkspacesStore: ObservableObject {
     @Published public var selectedTab: WSTab = .list
     @Published public var isRunningDoctor: Bool = false
     @Published public var installingItemID: String?
+    @Published public var showSetupWizard: Bool = false
+    @Published public var selectedWizardItemIDs: Set<String> = []
     @Published public var isScanning: Bool = false
     @Published public var isProvisioning: Bool = false
     @Published public var statusMessage: String?
@@ -595,6 +597,42 @@ public final class WorkspacesStore: ObservableObject {
                 self.doctorItems = fresh
                 self.isRunningDoctor = false
                 self.flash("Updated \(updated) tool(s).", owner: .doctor)
+            }
+        }
+    }
+
+    public func installSelected(itemIDs: Set<String>) {
+        guard !isRunningDoctor else { return }
+        isRunningDoctor = true
+        statusOwner = .doctor
+        statusError = nil
+        statusMessage = "Installing selected tools..."
+        Task.detached { [engine = self.engine] in
+            let items = engine.checkDoctor()
+            var fixed = 0
+            var failed = 0
+            for item in items where itemIDs.contains(item.id) && !item.installed {
+                if let cmd = item.installCommand, !cmd.isEmpty {
+                    await MainActor.run {
+                        self.statusMessage = "Installing \(item.name)..."
+                    }
+                    let ok = engine.fixDoctor(item: item)
+                    if ok { fixed += 1 } else { failed += 1 }
+                }
+            }
+            let fresh = engine.checkDoctor()
+            engine.saveDoctorSnapshot(items: fresh)
+            await MainActor.run {
+                self.doctorItems = fresh
+                self.isRunningDoctor = false
+                self.showSetupWizard = false
+                if failed > 0 {
+                    self.statusMessage = "Installed \(fixed) tool(s); \(failed) require manual terminal step."
+                } else if fixed > 0 {
+                    self.flash("Installed \(fixed) tool(s).", owner: .doctor)
+                } else {
+                    self.flash("Selected tools up to date.", owner: .doctor)
+                }
             }
         }
     }

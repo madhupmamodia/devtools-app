@@ -52,8 +52,12 @@ struct WorkspacesRootView: View {
             case .create:
                 workspaceCreateView
             case .doctor:
-                doctorView
-                    .onAppear { store.doctorTabAppeared() }
+                if store.showSetupWizard {
+                    setupWizardView
+                } else {
+                    doctorView
+                        .onAppear { store.doctorTabAppeared() }
+                }
             }
 
             Divider().padding(.vertical, 2)
@@ -777,6 +781,14 @@ struct WorkspacesRootView: View {
                 Text("Doctor")
                     .font(.headline)
                 Spacer()
+                Button("Wizard") {
+                    let missing = store.doctorItems.filter { !$0.installed && $0.installCommand != nil }.map { $0.id }
+                    store.selectedWizardItemIDs = Set(missing)
+                    store.showSetupWizard = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(store.isRunningDoctor)
                 Button(store.isRunningDoctor ? "Checking…" : "Re-check") {
                     store.refreshDoctor(force: true)
                 }
@@ -880,5 +892,150 @@ struct WorkspacesRootView: View {
                 .padding(.vertical, 2)
             }
         }
+    }
+
+    // MARK: - Interactive Setup Wizard
+    private var setupWizardView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Interactive Setup Wizard")
+                        .font(.headline)
+                    Text("Choose tools and agents to install step-by-step:")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Close") {
+                    store.showSetupWizard = false
+                }
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 8) {
+                Button("Select Missing") {
+                    let missing = store.doctorItems.filter { !$0.installed && $0.installCommand != nil }.map { $0.id }
+                    store.selectedWizardItemIDs = Set(missing)
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+
+                Button("Select All") {
+                    let all = store.doctorItems.filter { $0.installCommand != nil }.map { $0.id }
+                    store.selectedWizardItemIDs = Set(all)
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+
+                Button("Clear") {
+                    store.selectedWizardItemIDs.removeAll()
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+
+                Spacer()
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    wizardCategorySection(
+                        title: "1. Core & Git Transport",
+                        items: store.doctorItems.filter { ["git", "gh (GitHub CLI)", "Git clone auth", "ws CLI"].contains($0.name) }
+                    )
+
+                    wizardCategorySection(
+                        title: "2. Language Runtimes",
+                        items: store.doctorItems.filter { ["node", "python3"].contains($0.name) }
+                    )
+
+                    wizardCategorySection(
+                        title: "3. AI Coding Agents & Code Graph",
+                        items: store.doctorItems.filter { ["OpenCode Desktop", "OpenCode", "Claude Code", "Codex", "codebase-memory-mcp"].contains($0.name) }
+                    )
+
+                    wizardCategorySection(
+                        title: "4. Developer Terminals & Editors",
+                        items: store.doctorItems.filter { ["iTerm2", "Cursor"].contains($0.name) }
+                    )
+                }
+                .padding(.vertical, 2)
+            }
+            .frame(maxHeight: .infinity)
+
+            Divider()
+
+            HStack {
+                Text("\(store.selectedWizardItemIDs.count) selected")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") {
+                    store.showSetupWizard = false
+                }
+                .controlSize(.small)
+
+                Button(store.isRunningDoctor ? "Installing..." : "Install Selected (\(store.selectedWizardItemIDs.count))") {
+                    store.installSelected(itemIDs: store.selectedWizardItemIDs)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(store.selectedWizardItemIDs.isEmpty || store.isRunningDoctor)
+            }
+        }
+    }
+
+    private func wizardCategorySection(title: String, items: [DoctorItem]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            ForEach(items) { item in
+                let isSelected = store.selectedWizardItemIDs.contains(item.id)
+                HStack(spacing: 8) {
+                    Button {
+                        if isSelected {
+                            store.selectedWizardItemIDs.remove(item.id)
+                        } else {
+                            store.selectedWizardItemIDs.insert(item.id)
+                        }
+                    } label: {
+                        Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 4) {
+                            Text(item.name)
+                                .font(.system(size: 12, weight: .medium))
+                            if item.installed {
+                                Text("Installed")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.green)
+                            } else {
+                                Text("Missing")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(item.required ? .red : .orange)
+                            }
+                        }
+                        if let d = item.details {
+                            Text(d)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer()
+                }
+                .padding(4)
+                .background(isSelected ? Color.accentColor.opacity(0.08) : Color.clear)
+                .cornerRadius(4)
+            }
+        }
+        .padding(8)
+        .background(Color(NSColor.controlBackgroundColor).opacity(0.4))
+        .cornerRadius(6)
     }
 }
