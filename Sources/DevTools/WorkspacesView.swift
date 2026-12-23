@@ -49,6 +49,9 @@ struct WorkspacesRootView: View {
                 if store.removeRepoTarget != nil {
                     removeRepoSheet
                 }
+                if store.editWorkspaceTarget != nil {
+                    editWorkspaceSheet
+                }
             case .create:
                 workspaceCreateView
             case .doctor:
@@ -213,6 +216,82 @@ struct WorkspacesRootView: View {
         }
     }
 
+    // MARK: - Edit Workspace Details Sheet
+    private var editWorkspaceSheet: some View {
+        ZStack {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .onTapGesture { store.cancelEditWorkspace() }
+
+            if let _ = store.editWorkspaceTarget {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Edit Workspace Details")
+                            .font(.headline)
+                        Spacer()
+                        Button {
+                            store.cancelEditWorkspace()
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Ticket Key").font(.caption).foregroundStyle(.secondary)
+                        TextField("FINX-1234", text: $store.editTicketInput)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Name Slug").font(.caption).foregroundStyle(.secondary)
+                        TextField("e.g. credit-note-application", text: $store.editNameInput)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Notes (Optional)").font(.caption).foregroundStyle(.secondary)
+                        TextField("Add optional workspace notes...", text: $store.editNotesInput)
+                            .textFieldStyle(.roundedBorder)
+                    }
+
+                    let previewDir = "\(store.editTicketInput.uppercased())-\(store.editNameSlug)"
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Preview:").font(.caption2).foregroundStyle(.secondary)
+                        Text("~/workspaces/\(previewDir)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        Text("Branch: \(store.editTicketInput.uppercased())")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.secondary.opacity(0.08))
+                    .cornerRadius(6)
+
+                    HStack {
+                        Button("Cancel", role: .cancel) { store.cancelEditWorkspace() }
+                            .keyboardShortcut(.cancelAction)
+                        Spacer()
+                        Button("Save Changes") {
+                            store.confirmEditWorkspace()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(store.editTicketInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.editNameSlug.isEmpty)
+                    }
+                }
+                .padding(12)
+                .frame(width: 420)
+                .background(Color(NSColor.windowBackgroundColor))
+                .cornerRadius(10)
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.4)))
+                .shadow(radius: 8)
+            }
+        }
+    }
+
     // MARK: - Workspaces List
     private var workspacesListView: some View {
         ScrollView {
@@ -347,6 +426,7 @@ struct WorkspacesRootView: View {
                 Menu {
                     Button("Add Repository…") { store.beginAddRepos(to: ws) }
                     Button("Remove Repository…") { store.beginRemoveRepos(to: ws) }
+                    Button("Edit Details…") { store.startEditWorkspace(ws) }
                     Divider()
                     Button("Open in OpenCode") {
                         store.openInOpenCode(workspace: ws)

@@ -52,6 +52,12 @@ ws create FINX-1234 multiplier-frontend billing-service
 # List active workspaces and dirty git status
 ws list
 
+# Update workspace details (ticket ID, name slug, or notes)
+ws update-details FINX-1234-billing --ticket FINX-5678 --name new-billing --notes "Updated scope"
+
+# Quick rename workspace name slug
+ws rename FINX-1234-old-slug new-slug
+
 # Re-index semantic code graph via codebase-memory-mcp
 ws reindex FINX-1234
 

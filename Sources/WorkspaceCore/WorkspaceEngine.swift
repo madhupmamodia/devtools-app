@@ -658,10 +658,116 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
         return try? CacheCoders.decoder().decode(WorkspaceMeta.self, from: data)
     }
     
-    private func writeMeta(ticket: String, name: String, wsPath: String) {
-        if let data = try? CacheCoders.encoder().encode(WorkspaceMeta(ticket: ticket, name: name)) {
+    public func writeMeta(ticket: String, name: String, wsPath: String, updatedAt: Date? = nil, notes: String? = nil) {
+        let existing = readMeta(wsPath: wsPath)
+        let created = existing?.createdAt ?? Date()
+        let meta = WorkspaceMeta(
+            ticket: ticket,
+            name: name,
+            createdAt: created,
+            updatedAt: updatedAt,
+            notes: notes ?? existing?.notes
+        )
+        if let data = try? CacheCoders.encoder().encode(meta) {
             try? data.write(to: metaURL(wsPath: wsPath))
         }
+    }
+    
+    /// Updates workspace metadata, renames directory if ticket/name changed,
+    /// renames branches in mounted worktrees if ticket changed, repairs git worktrees,
+    /// and regenerates context and MCP configuration.
+    ///
+    /// - Returns: The new workspace directory name.
+    @discardableResult
+    public func updateWorkspaceDetails(
+        currentName: String,
+        newTicket: String? = nil,
+        newName: String? = nil,
+        notes: String? = nil
+    ) throws -> String {
+        let wsRoot = (config.rootDirectory as NSString).expandingTildeInPath
+        let oldWsPath = (wsRoot as NSString).appendingPathComponent(currentName)
+        
+        guard FileManager.default.fileExists(atPath: oldWsPath) else {
+            throw NSError(domain: "ws", code: 8, userInfo: [NSLocalizedDescriptionKey: "Workspace not found: \(currentName)"])
+        }
+        
+        let oldMeta = readMeta(wsPath: oldWsPath)
+        let oldTicket = oldMeta?.ticket ?? resolveTicket(workspaceName: currentName)
+        let oldSlug = oldMeta?.name ?? (currentName.hasPrefix("\(oldTicket)-") ? String(currentName.dropFirst(oldTicket.count + 1)) : currentName)
+        
+        let targetTicket: String
+        if let newTicket = newTicket?.trimmingCharacters(in: .whitespacesAndNewlines), !newTicket.isEmpty {
+            targetTicket = newTicket.uppercased()
+        } else {
+            targetTicket = oldTicket
+        }
+        
+        let targetSlug: String
+        if let newName = newName?.trimmingCharacters(in: .whitespacesAndNewlines), !newName.isEmpty {
+            targetSlug = Self.normalizeName(newName)
+        } else {
+            targetSlug = oldSlug
+        }
+        
+        guard !targetSlug.isEmpty else {
+            throw NSError(domain: "ws", code: 1, userInfo: [NSLocalizedDescriptionKey: "Workspace name cannot be empty."])
+        }
+        
+        let targetDirName = Self.workspaceDirName(ticket: targetTicket, name: targetSlug)
+        let targetWsPath = (wsRoot as NSString).appendingPathComponent(targetDirName)
+        
+        // 1. If directory changes, check destination collision
+        if targetDirName != currentName {
+            if FileManager.default.fileExists(atPath: targetWsPath) {
+                throw NSError(domain: "ws", code: 10, userInfo: [NSLocalizedDescriptionKey: "A workspace named '\(targetDirName)' already exists."])
+            }
+        }
+        
+        var workingWsPath = oldWsPath
+        
+        // 2. If ticket changes, rename git branches in mounted worktrees
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: workingWsPath)) ?? []
+        let mountedRepos = entries.filter { sub in
+            FileManager.default.fileExists(atPath: (workingWsPath as NSString).appendingPathComponent("\(sub)/.git"))
+        }
+        
+        if targetTicket != oldTicket {
+            for repo in mountedRepos {
+                let repoPath = (workingWsPath as NSString).appendingPathComponent(repo)
+                let status = ProcessRunner.run("git rev-parse --abbrev-ref HEAD", currentDirectory: repoPath)
+                let currentBranch = status.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                if currentBranch == oldTicket {
+                    _ = ProcessRunner.run("git branch -m \"\(oldTicket)\" \"\(targetTicket)\"", currentDirectory: repoPath)
+                }
+            }
+        }
+        
+        // 3. If directory name changes, move directory and repair worktrees
+        if targetDirName != currentName {
+            try FileManager.default.moveItem(atPath: oldWsPath, toPath: targetWsPath)
+            workingWsPath = targetWsPath
+            
+            // Repair worktree pointers in bare mirrors and worktree .git files
+            for repo in mountedRepos {
+                let repoPath = (workingWsPath as NSString).appendingPathComponent(repo)
+                _ = ProcessRunner.run("git worktree repair", currentDirectory: repoPath)
+            }
+        }
+        
+        // 4. Update metadata (.ws.json)
+        writeMeta(ticket: targetTicket, name: targetSlug, wsPath: workingWsPath, updatedAt: Date(), notes: notes)
+        
+        // 5. Update workspace.md & MCP configuration
+        writeContextFile(ticket: targetTicket, repos: mountedRepos.sorted(), wsPath: workingWsPath)
+        registerMcpClients(workspacePath: workingWsPath)
+        
+        // 6. Re-index semantic code graph at new path
+        if targetDirName != currentName {
+            _ = reindexWorkspace(workspacePath: workingWsPath)
+        }
+        
+        return targetDirName
     }
     
     /// Ticket for a workspace: from .ws.json when present, else derived from the

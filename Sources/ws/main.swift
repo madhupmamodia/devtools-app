@@ -108,6 +108,12 @@ struct WSCli {
         case "update":
             handleUpdate(engine: engine)
 
+        case "update-details", "edit":
+            handleUpdateDetails(engine: engine, args: Array(args.dropFirst()))
+
+        case "rename":
+            handleRename(engine: engine, args: Array(args.dropFirst()))
+
         case "setup":
             handleSetup()
             
@@ -130,6 +136,8 @@ struct WSCli {
           (add --all to mount every repo in the catalog)
           ws add <ws> <repo...>      Add repos to an existing workspace
           ws remove <ws> <repo...>   Remove repos from a workspace (branches are kept)
+          ws update-details <ws> [--ticket T] [--name N] [--notes S]  Update workspace details
+          ws rename <ws> <new-name>        Rename workspace name slug
           ws reindex <name>                Re-run codebase-memory-mcp index
           ws prune <name> [--force]        Safely remove worktrees and workspace
           ws repos [--json] [--sync]      List configured repositories, or refresh from GitHub org
@@ -451,5 +459,60 @@ struct WSCli {
         try? process.run()
         process.waitUntilExit()
         exit(process.terminationStatus)
+    }
+
+    static func handleRename(engine: WorkspaceEngine, args: [String]) {
+        guard args.count >= 2 else {
+            print("Error: Usage: ws rename <workspace> <new-name>")
+            print("  e.g. ws rename FINX-1234-old-slug new-slug")
+            exit(1)
+        }
+        let wsName = args[0]
+        let newSlug = args[1]
+        do {
+            let result = try engine.updateWorkspaceDetails(currentName: wsName, newName: newSlug)
+            print("Successfully renamed workspace to: \(result)")
+        } catch {
+            print("Error: \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+
+    static func handleUpdateDetails(engine: WorkspaceEngine, args: [String]) {
+        guard let wsName = args.first, !wsName.hasPrefix("-") else {
+            print("Error: Usage: ws update-details <workspace> [--name <name>] [--ticket <ticket>] [--notes <notes>]")
+            print("  e.g. ws update-details FINX-1234-billing --ticket FINX-5678 --name new-billing")
+            exit(1)
+        }
+
+        func val(for flag: String) -> String? {
+            guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+            return args[idx + 1]
+        }
+
+        let newName = val(for: "--name") ?? val(for: "-n")
+        let newTicket = val(for: "--ticket") ?? val(for: "-t")
+        let notes = val(for: "--notes")
+
+        if newName == nil && newTicket == nil && notes == nil {
+            print("Error: Specify at least one attribute to update: --name <slug>, --ticket <key>, or --notes <text>")
+            exit(1)
+        }
+
+        do {
+            let result = try engine.updateWorkspaceDetails(
+                currentName: wsName,
+                newTicket: newTicket,
+                newName: newName,
+                notes: notes
+            )
+            print("Successfully updated workspace: \(result)")
+            if let t = newTicket { print("  Ticket : \(t)") }
+            if let n = newName { print("  Name   : \(n)") }
+            if let nt = notes { print("  Notes  : \(nt)") }
+        } catch {
+            print("Error: \(error.localizedDescription)")
+            exit(1)
+        }
     }
 }

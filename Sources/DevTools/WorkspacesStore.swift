@@ -668,6 +668,52 @@ public final class WorkspacesStore: ObservableObject {
     @Published public var pruneAckDestroy: Bool = false
     private var provisionClearTask: Task<Void, Never>?
 
+    // Edit Workspace Details State
+    @Published public var editWorkspaceTarget: WorkspaceInfo? = nil
+    @Published public var editTicketInput: String = ""
+    @Published public var editNameInput: String = ""
+    @Published public var editNotesInput: String = ""
+    
+    public var editNameSlug: String {
+        WorkspaceEngine.normalizeName(editNameInput)
+    }
+    
+    public func startEditWorkspace(_ ws: WorkspaceInfo) {
+        editWorkspaceTarget = ws
+        let meta = engine.readMeta(wsPath: ws.path)
+        let ticket = meta?.ticket ?? engine.resolveTicket(workspaceName: ws.name)
+        let nameSlug = meta?.name ?? (ws.name.hasPrefix("\(ticket)-") ? String(ws.name.dropFirst(ticket.count + 1)) : ws.name)
+        editTicketInput = ticket
+        editNameInput = nameSlug
+        editNotesInput = meta?.notes ?? ""
+    }
+    
+    public func cancelEditWorkspace() {
+        editWorkspaceTarget = nil
+    }
+    
+    public func confirmEditWorkspace() {
+        guard let ws = editWorkspaceTarget else { return }
+        let currentName = ws.name
+        let ticket = editTicketInput.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let name = editNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notes = editNotesInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        
+        editWorkspaceTarget = nil
+        do {
+            let newDir = try engine.updateWorkspaceDetails(
+                currentName: currentName,
+                newTicket: ticket.isEmpty ? nil : ticket,
+                newName: name.isEmpty ? nil : name,
+                notes: notes.isEmpty ? nil : notes
+            )
+            flash("Updated workspace: \(newDir)", owner: .list)
+        } catch {
+            fail(error.localizedDescription, owner: .list)
+        }
+        refreshAll()
+    }
+
     /// Repos with uncommitted changes in the pending prune. Empty = safe to delete.
     public func dirtyRepos(in ws: WorkspaceInfo) -> [(repo: String, count: Int)] {
         ws.repos

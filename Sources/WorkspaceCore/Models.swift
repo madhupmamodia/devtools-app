@@ -81,15 +81,19 @@ public struct WSConfig: Codable {
 
 /// Written to <workspace>/.ws.json. Keeps the ticket separate from the directory
 /// name so branch naming stays consistent now that workspaces carry a name.
-public struct WorkspaceMeta: Codable {
+public struct WorkspaceMeta: Codable, Sendable {
     public var ticket: String
     public var name: String
     public var createdAt: Date
+    public var updatedAt: Date?
+    public var notes: String?
     
-    public init(ticket: String, name: String, createdAt: Date = Date()) {
+    public init(ticket: String, name: String, createdAt: Date = Date(), updatedAt: Date? = nil, notes: String? = nil) {
         self.ticket = ticket
         self.name = name
         self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.notes = notes
     }
 }
 
