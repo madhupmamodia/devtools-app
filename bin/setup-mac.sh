@@ -919,6 +919,17 @@ EOF
       log "Syncing models catalog to opencode.json..."
       "$sync_script" --only=opencode 2>/dev/null || warn "sync-models deferred until gateway key added in DevTools"
     fi
+
+    # Link shared ws skill for OpenCode, Claude Code, and Cursor
+    skill_installer=""
+    if [[ -x "$HOME/workspace/devtools-app/bin/install-skill.sh" ]]; then
+      skill_installer="$HOME/workspace/devtools-app/bin/install-skill.sh"
+    elif [[ -x "/Applications/DevTools.app/Contents/Resources/install-skill.sh" ]]; then
+      skill_installer="/Applications/DevTools.app/Contents/Resources/install-skill.sh"
+    fi
+    if [[ -n "$skill_installer" ]]; then
+      "$skill_installer" 2>/dev/null || true
+    fi
   fi
 fi
 

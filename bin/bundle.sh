@@ -61,6 +61,13 @@ if [[ -f "bin/setup-mac.sh" ]]; then
   cp "bin/setup-mac.sh" "$APP_DIR/Contents/Resources/setup-mac.sh"
   chmod +x "$APP_DIR/Contents/Resources/setup-mac.sh"
 fi
+if [[ -f "bin/install-skill.sh" ]]; then
+  cp "bin/install-skill.sh" "$APP_DIR/Contents/Resources/install-skill.sh"
+  chmod +x "$APP_DIR/Contents/Resources/install-skill.sh"
+fi
+if [[ -d "skills" ]]; then
+  cp -R "skills" "$APP_DIR/Contents/Resources/skills"
+fi
 chmod +x "$APP_DIR/Contents/MacOS/DevTools"
 chmod +x "$APP_DIR/Contents/Resources/ws"
 
@@ -120,6 +127,10 @@ if $DO_INSTALL; then
   if assert_preserved "/usr/local/bin/ws" && cp ".build/release/ws" "/usr/local/bin/ws" 2>/dev/null; then
     chmod +x "/usr/local/bin/ws"
     echo "CLI also linked to /usr/local/bin/ws"
+  fi
+
+  if [[ -x "bin/install-skill.sh" ]]; then
+    ./bin/install-skill.sh 2>/dev/null || true
   fi
   
   open "$INSTALL_DIR/$APP_DIR"

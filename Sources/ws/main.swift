@@ -116,6 +116,9 @@ struct WSCli {
 
         case "setup":
             handleSetup()
+
+        case "skill":
+            handleSkillInstall()
             
         default:
             printUsage()
@@ -129,6 +132,7 @@ struct WSCli {
 
         Usage:
           ws setup                         Interactive step-by-step developer setup
+          ws skill                         Link shared skill to OpenCode, Claude Code, Cursor
           ws doctor [--fix] [--json]       Check system prerequisites & AI agents
           ws update                        Update installed tools, agents & models
           ws list [--json]                 List active workspaces and git status
@@ -459,6 +463,30 @@ struct WSCli {
         try? process.run()
         process.waitUntilExit()
         exit(process.terminationStatus)
+    }
+
+    static func handleSkillInstall() {
+        let home = NSHomeDirectory()
+        let candidates = [
+            "\(home)/workspace/devtools-app/bin/install-skill.sh",
+            "/Applications/DevTools.app/Contents/Resources/install-skill.sh"
+        ]
+        var scriptPath: String?
+        for c in candidates {
+            if FileManager.default.isExecutableFile(atPath: c) {
+                scriptPath = c
+                break
+            }
+        }
+        guard let path = scriptPath else {
+            print("Error: install-skill.sh not found.")
+            exit(1)
+        }
+        let res = ProcessRunner.run(path)
+        print(res.stdout)
+        if !res.stderr.isEmpty {
+            print(res.stderr)
+        }
     }
 
     static func handleRename(engine: WorkspaceEngine, args: [String]) {
