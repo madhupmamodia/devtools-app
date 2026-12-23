@@ -778,6 +778,22 @@ if os.path.isfile(config_path):
     with open(config_path, "r", encoding="utf-8") as f:
         content = f.read()
 
+# 1. Preserve custom provider lines (e.g. priority, default_headers, extra_headers)
+custom_prov_lines = []
+prov_match = re.search(r'\[llm\.providers\.litellm\]\n((?:(?![\[#]).*\n)*)', content)
+if prov_match:
+    for line in prov_match.group(1).splitlines():
+        line_str = line.strip()
+        if "=" in line_str and not any(line_str.startswith(k) for k in ("base_url", "default_model", "enabled")):
+            custom_prov_lines.append(line_str)
+
+# 2. Preserve existing model blocks (to keep custom aliases or user-defined private models)
+existing_model_blocks = {}
+for m_match in re.finditer(r'\[llm\.providers\.litellm\.models\."([^"]+)"\]\n((?:(?![\[#]).*\n)*)', content):
+    mid = m_match.group(1)
+    block = m_match.group(2).strip()
+    existing_model_blocks[mid] = block
+
 start_marker = "# >>> sync-models: fabro litellm (do not edit) >>>"
 end_marker = "# <<< sync-models: fabro litellm <<<"
 
@@ -798,8 +814,10 @@ lines = [
     f'base_url = "{base_url}"',
     f'default_model = "{default_model}"',
     "enabled = true",
-    ""
 ]
+for c in custom_prov_lines:
+    lines.append(c)
+lines.append("")
 
 for m in models_list:
     mid = m.get("id")
@@ -815,9 +833,26 @@ for m in models_list:
     lines.append(f'[llm.providers.litellm.models."{mid}"]')
     lines.append(f'display_name = "{disp_name}"')
     lines.append(f'api_model = "{mid}"')
+
+    # Preserve any user-added aliases or pricing on this model
+    if mid in existing_model_blocks:
+        for ex_line in existing_model_blocks[mid].splitlines():
+            ex_str = ex_line.strip()
+            if any(ex_str.startswith(p) for p in ("aliases", "pricing", "protocol_options", "family")):
+                lines.append(ex_str)
+
     lines.append(f'limits = {{ context_tokens = {ctx}, max_output_tokens = {out} }}')
     lines.append('capabilities = { text = true, tools = true }')
     lines.append("")
+
+# Preserve any user-defined custom models under litellm not present in gateway catalog
+for custom_mid, block in existing_model_blocks.items():
+    if custom_mid not in model_ids:
+        lines.append(f'[llm.providers.litellm.models."{custom_mid}"]')
+        for bl in block.splitlines():
+            if bl.strip():
+                lines.append(bl.strip())
+        lines.append("")
 
 lines.append(end_marker)
 
