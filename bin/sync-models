@@ -826,6 +826,13 @@ for m in models_list:
     lim = resolve_limit(m)
     ctx = lim.get("context") or 128000
     out = lim.get("output") or 8192
+
+    # Fabro guard: max output tokens cannot exceed context length
+    # If context is less than max output tokens, set both to the lower number
+    if ctx < out:
+        lower = min(ctx, out)
+        ctx = lower
+        out = lower
     
     clean_name = mid.replace("/", " ").replace("-", " ").title()
     disp_name = f"LiteLLM {clean_name}"
