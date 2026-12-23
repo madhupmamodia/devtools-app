@@ -698,7 +698,14 @@ func count(endpoint: String, query: String, repoExpr: String) -> [String: Int] {
         
         let targetTicket: String
         if let newTicket = newTicket?.trimmingCharacters(in: .whitespacesAndNewlines), !newTicket.isEmpty {
-            targetTicket = newTicket.uppercased()
+            let pattern = #"([A-Za-z]+-[0-9]+)"#
+            if let regex = try? NSRegularExpression(pattern: pattern),
+               let match = regex.firstMatch(in: newTicket, range: NSRange(newTicket.startIndex..., in: newTicket)),
+               let range = Range(match.range(at: 1), in: newTicket) {
+                targetTicket = String(newTicket[range]).uppercased()
+            } else {
+                targetTicket = newTicket.uppercased()
+            }
         } else {
             targetTicket = oldTicket
         }
