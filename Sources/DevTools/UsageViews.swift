@@ -318,6 +318,7 @@ struct StatsView: View {
         let piInstalled = FileManager.default.fileExists(atPath: ("~/.pi/agent" as NSString).expandingTildeInPath)
         let codexInstalled = FileManager.default.fileExists(atPath: ("~/.codex/config.toml" as NSString).expandingTildeInPath)
         let hermesInstalled = FileManager.default.fileExists(atPath: ("~/.hermes/config.yaml" as NSString).expandingTildeInPath)
+        let fabroInstalled = FileManager.default.fileExists(atPath: ("~/.fabro/settings.toml" as NSString).expandingTildeInPath) || FileManager.default.fileExists(atPath: ("~/.fabro" as NSString).expandingTildeInPath)
 
         func opt(_ id: String, _ installed: Bool) -> (id: String, label: String, installed: Bool) {
             (id, "\(id) (\(installed ? "installed" : "not found"))", installed)
@@ -329,6 +330,7 @@ struct StatsView: View {
             opt("pi", piInstalled),
             opt("codex", codexInstalled),
             opt("hermes", hermesInstalled),
+            opt("fabro", fabroInstalled),
         ]
     }
 
