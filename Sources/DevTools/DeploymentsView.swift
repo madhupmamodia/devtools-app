@@ -372,10 +372,6 @@ public struct DeploymentsRootView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(isActive ? Color.orange.opacity(0.4) : Color.secondary.opacity(0.2), lineWidth: 1)
         )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.openInBrowser(run)
-        }
     }
 
     // MARK: - Helpers
