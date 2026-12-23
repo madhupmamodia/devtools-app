@@ -20,7 +20,7 @@ Developer tools and AI workspace orchestrator for macOS. Combines LLM usage tele
 
 - **Deployments Tab & `ws track`**:
   - Track GitHub Actions workflow deployment links (e.g., `https://github.com/<owner>/<repo>/actions/runs/<id>`).
-  - Auto-polls status every 2 minutes in background.
+  - Auto-polls status every 1 minute in background.
   - Sends macOS native notifications with system sound on deployment completion (`success`, `failure`, `cancelled`).
   - Live progress tracking: shows currently running ECS / deployment step, or exact step where failure occurred.
   - Persistent tracking across app restarts (`~/.config/ws/deployments.json`).

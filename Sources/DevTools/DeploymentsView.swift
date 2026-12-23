@@ -159,7 +159,7 @@ public struct DeploymentsRootView: View {
                 .font(.subheadline)
                 .fontWeight(.medium)
 
-            Text("Paste any GitHub Actions workflow run link above to track it.\nDevTools polls status every 2 minutes and notifies you when the deployment succeeds or fails.")
+            Text("Paste any GitHub Actions workflow run link above to track it.\nDevTools polls status every minute and notifies you when the deployment succeeds or fails.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -454,7 +454,7 @@ public struct DeploymentsRootView: View {
 
     private var footerBar: some View {
         HStack(spacing: 8) {
-            Text("Auto-checks every 2 mins")
+            Text("Auto-checks every 1 min")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 

@@ -15,7 +15,7 @@ public final class DeploymentsStore: ObservableObject {
     @Published public var lastChecked: Date? = nil
     @Published public var notificationsAuthorized: Bool = false
 
-    public let pollIntervalSeconds: TimeInterval = 120 // 2 minutes
+    public let pollIntervalSeconds: TimeInterval = 60 // 1 minute
 
     private var pollTimer: AnyCancellable?
     private let engine = DeploymentTrackerEngine.shared
